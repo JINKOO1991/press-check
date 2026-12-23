@@ -93,6 +93,17 @@ def test_expired_manuscript_is_deleted_on_the_next_run(package):
     assert code == 1 and not state.exists()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="fcntl 잠금")
+def test_half_written_state_of_a_killed_run_is_removed_on_the_next_run(package):
+    submit(package)
+    tmp = package.parent / "work/tmp"
+    state = (tmp.parent / "state.json").read_text(encoding="utf-8")
+    (tmp / "own-killed").write_text(state, encoding="utf-8")
+    (tmp / "moved-input").write_text("되돌리지 못한 입력", encoding="utf-8")
+    assert run(package, "corpus_status")[0] == 0
+    assert [p.name for p in tmp.iterdir()] == ["moved-input"] and (tmp.parent / "state.json").exists()
+
+
 def _drop(n):
     return lambda parts: parts[n].unlink()
 
@@ -304,6 +315,14 @@ def test_build_refuses_an_index_other_than_the_pinned_one(tmp_path):
     with pytest.raises(web.BuildError):
         web.build(tmp_path / "x.sqlite", tmp_path / "out.zip")
     assert not (tmp_path / "out.zip").exists()
+
+
+def test_pins_set_again_later_in_the_config_are_refused():
+    src = (REPO / "plugins/press-check/engine/press_review/config.py").read_text(encoding="utf-8")
+    assert web.web_config(src + '\n"""\nBUNDLE_PIN_SIZE (바이트)는 색인의 크기다.\n"""\n')
+    for again in ("BUNDLE_PIN_SIZE = 1", "if BUNDLE_RELEASE_BASE_URL:\n    BUNDLE_PIN_SHA256 = 'x'", "a = BUNDLE_PIN_FILENAME = 'x'"):
+        with pytest.raises(web.BuildError, match="두 번 이상"):
+            web.web_config(src + "\n" + again + "\n")
 
 
 def test_build_refuses_a_zip_inside_the_repo_folder(tmp_path):

@@ -37,6 +37,7 @@ from press_review import config, corpus_sqlite, mcp_server, review  # noqa: E402
 TOOLS = ("prepare_article", "search_cases", "submit_report", "explain_finding", "build_revision", "corpus_status")
 SAVING_TOOLS = ("prepare_article", "submit_report")
 KEEP_SECONDS = 30 * 60
+OWN = "own-"                                        # 이 실행 파일이 쓰는 중인 임시 파일(원고 상태, 색인)의 머리말. 옮겨 온 입력 파일과 가른다
 
 
 class Stop(Exception):
@@ -69,10 +70,11 @@ def one_at_a_time(work: Path):
 
 
 def clean(work: Path) -> None:
-    """보관 시간이 지난 입력 파일과, 실행이 중간에 끊겨 남은 임시 파일을 지운다. 두 폴더 밖의 파일은 건드리지 않는다."""
+    """보관 시간이 지난 입력 파일과, 실행이 중간에 끊겨 남은 임시 파일을 지운다. 두 폴더 밖의 파일은 건드리지 않는다.
+    쓰다 만 파일(OWN)은 잠금을 잡은 지금 쓰는 실행이 없으므로 바로 지운다. 앞선 원고가 새 파일 시각으로 다시 30분 남지 않는다. 잠금이 없는 Windows 에서는 30분을 기다린다."""
     for p in [*sub_dir(work, "input").rglob("*"), *sub_dir(work, "tmp").iterdir()]:
         try:
-            if not p.is_dir() and time.time() - p.lstat().st_mtime > KEEP_SECONDS:
+            if not p.is_dir() and (fcntl and p.parent.name == "tmp" and p.name.startswith(OWN) or time.time() - p.lstat().st_mtime > KEEP_SECONDS):
                 p.unlink()
         except FileNotFoundError:
             pass
@@ -98,7 +100,7 @@ def _index_from_text(work: Path, listing: Path) -> Path:
     if target.is_file() and mark.is_file() and mark.read_text() == _digest(target):
         return target
     config.private_mkdir(index)
-    fd, tmp = tempfile.mkstemp(dir=sub_dir(work, "tmp"))
+    fd, tmp = tempfile.mkstemp(prefix=OWN, dir=sub_dir(work, "tmp"))
     os.close(fd)
     c = corpus_sqlite
     try:
@@ -145,7 +147,7 @@ def open_corpus(work: Path):
         if not parts:
             raise Stop("판례 자료 파일이 묶음에 없습니다. 플러그인을 지우고 다시 추가해 주세요.")
         packed = io.BytesIO(b"".join(p.read_bytes() for p in parts))
-        fd, tmp = tempfile.mkstemp(dir=sub_dir(work, "tmp"))
+        fd, tmp = tempfile.mkstemp(prefix=OWN, dir=sub_dir(work, "tmp"))
         try:
             digest, size = hashlib.sha256(), 0
             with os.fdopen(fd, "wb") as out, lzma.open(packed) as src:
@@ -184,7 +186,7 @@ def save_store(store, work: Path) -> None:
     if not len(store):
         state.unlink(missing_ok=True)
         return
-    fd, tmp = tempfile.mkstemp(dir=sub_dir(work, "tmp"))      # mkstemp 는 0600 으로 만든다
+    fd, tmp = tempfile.mkstemp(prefix=OWN, dir=sub_dir(work, "tmp"))      # mkstemp 는 0600 으로 만든다
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(store._items, f, ensure_ascii=False)

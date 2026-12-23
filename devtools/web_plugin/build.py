@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import lzma
@@ -207,6 +208,10 @@ def web_config(src: str) -> str:
         src, n = re.subn(rf"^({key}: [^=\n]*= ).*$", lambda m: m[1] + json.dumps(value), src, flags=re.M)
         if n != 1:
             raise BuildError(f"config.py 에서 {key} 줄이 {n}번 나옵니다")
+    names = [n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    again = [key for key in PIN if names.count(key) != 1]       # 뒤에서(조건문 안에서도) 다시 넣으면 원래 값으로 돌아간다. 설명 문장에 나온 이름은 세지 않는다
+    if again:
+        raise BuildError(f"config.py 에서 값을 두 번 이상 정합니다: {again}")
     return src
 
 
