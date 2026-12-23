@@ -16,7 +16,6 @@ SKILL.md의 보조 문서다. 필드 계약은 플러그인의 `engine/press_rev
 | `suggested_edit` | `{mode, replacement, related_edits, required_verification}` | 아래 2절 |
 | `evidence` | 배열 | `{source_id, passage_id, url, locator{kind, value}, authority_type}`. search_cases 결과 그대로. `verified`는 넣지 않는다(서버 전용) |
 | `counter_considerations` | 문자열 배열 | 표현의 자유·공익·의견·취재 근거 등 반대 고려 |
-| `detailed_explanation_ref` | 문자열 | `finding_id`와 같은 값 |
 | `validation_status` | `verified`·`needs_information` | 근거가 없으면 `needs_information` |
 
 `authority_type` 값: `statute`(법령·위원회 규칙), `guideline`(심의기준·편람. 법령이 아니다), `judgment`(판결), `pac_settlement`(언론중재 조정), `pac_decision`(언론중재위 결정), `pac_election_review`(선거기사심의), `iendc_review`(인터넷선거보도심의), `research`(연구·학술), `correction`(정정 기사). 조정 합의를 위법 인정으로, 각하를 본안 적법으로, 연구 의견을 현행 법리로 읽지 않는다.

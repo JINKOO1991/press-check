@@ -3,6 +3,7 @@ import ast
 import datetime as dt
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -127,5 +128,7 @@ def test_no_index_guidance_points_to_bundle_install_not_collection(tmp_path):
     finally:
         rpc.close()
     text = " ".join(res["structuredContent"]["errors"])
-    assert res["isError"] is True and "install-bundle" in text and "출시 전" in text and "build_index" not in text and "수집 CLI" not in text
-    assert status["is_fixture"] is True and "build_index" not in json.dumps(status, ensure_ascii=False)
+    q = shlex.quote
+    cmd = f"PRESS_DISPUTE_DATA_DIR={q(str(tmp_path / 'nodata'))} PYTHONPATH={q(str(PLUGIN / 'engine'))} {q(sys.executable)} -m press_review install-bundle"
+    assert res["isError"] is True and cmd in text and "build_index" not in text and "수집 CLI" not in text      # 잘리지 않은, 그대로 실행할 수 있는 명령
+    assert status["is_fixture"] is True and cmd in " ".join(status["warnings"]) and "build_index" not in json.dumps(status, ensure_ascii=False)

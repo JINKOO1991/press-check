@@ -3,7 +3,7 @@
 판정은 경고(warning)가 기본이다. 의미 판단은 호스트 모델과 사람의 몫이고, 이 모듈은 흔한 사고만 막는다.
 다음 둘은 오류(error)다: 원문에 없는 숫자 추가, 직접인용 구간 내부 변경(새 따옴표 인용 포함).
 
-이식(숫자 검사 부분): 작성자 소유 코드(비공개)의 ``_NUM``, ``_nocomma``, ``num_in`` 을 가져왔다.
+이식(숫자 검사 부분): 작성자 소유 코드(비공개)의 ``_nocomma`` 를 가져왔다.
 같은 원본 파일의 ``norm``/``check_e2``의 인용 포함 검사는
 NFKC·공백·따옴표를 지우는 느슨한 검사라서 위치·인용 일치(정규화 금지)에는 쓰지 않는다.
 """
@@ -11,21 +11,16 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
 from .textspan import find_all
 
 # --- 이식: 작성자 소유 코드(비공개) -----------------------------
-_NUM = re.compile(r"\d[\d]*(?:\.\d+)?")
-
-
 def _nocomma(s):
-    return re.sub(r"(?<=\d),(?=\d)", "", unicodedata.normalize("NFKC", s or ""))
+    return re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", unicodedata.normalize("NFKC", s or ""))      # 세 자리 구분 쉼표만 지운다('10,11일' 같은 나열은 그대로)
 
-
-def num_in(tok, hay):
-    return re.search(r"(?<![\d.,])" + re.escape(tok) + r"(?!\d|[.,]\d)", hay) is not None
 # --- 이식 끝 -------------------------------------------------------------------------------
 
 
@@ -82,6 +77,53 @@ def scan_quotes(text: str, resets: frozenset | set = frozenset()) -> list[tuple[
     return out
 
 
+_QUOTE_MARKS = frozenset("'＇`´′″‚‛„‟") | frozenset(_SYMMETRIC) | frozenset(_PAIRS) | frozenset(_CLOSER_TO_OPENERS)
+_ASCII_SINGLE = re.compile(r"(?<![0-9A-Za-z가-힣])'(?!\s)[^'\n]+(?<!\s)'(?![0-9A-Za-z])")
+
+
+def _marks_unclear(text: str) -> bool:
+    """직접 인용의 짝을 정할 수 없는 문단인지: 여닫는 수가 맞지 않거나, 여닫는 모양이 같은 큰따옴표(")의 여는 자리 앞에 글자·숫자가 붙었거나(27"), 여닫는 자리의 빈칸이 어긋난다."""
+    if has_unpaired_direct_mark(text):
+        return True
+    for c in _SYMMETRIC:
+        at = [i for i, x in enumerate(text) if x == c]
+        if any(text[i - 1:i].isalnum() or text[i + 1:i + 2].isspace() for i in at[::2]) or any(text[i - 1].isspace() for i in at[1::2]):
+            return True
+    return False
+
+
+def unclear_sections(article: Any) -> set:
+    """짝을 정할 수 없는 인용 부호가 있는 섹션. 여러 문단에 걸친 인용일 수 있어 그 섹션에서는 어느 문단이 인용 안인지 알 수 없다."""
+    return {b.get("section") for b in article["blocks"] if _marks_unclear(b["text"])}
+
+
+class _QuoteLayout:
+    """기사 전체에서 본 블록별 직접 인용 구간. 인용 상태를 블록 경계 너머로 추적하고(블록을 줄바꿈으로 이은 전체에서 스캔, 섹션이 바뀌는 곳에서만 끊는다),
+    블록 하나만 본 구간과 합친다. 한쪽에서라도 인용이면 인용으로 본다. 블록마다 한 번만 계산한다."""
+
+    def __init__(self, blocks: list[dict], full: str):
+        self._text = {b["block_id"]: b["text"] for b in blocks}
+        self._offset: dict[str, int] = {}
+        self._cache: dict[str, tuple[int, list[tuple[int, int]]]] = {}
+        resets: set[int] = set()
+        pos = 0
+        for i, b in enumerate(blocks):
+            if not i or b.get("section") != blocks[i - 1].get("section"):
+                resets.add(pos)
+            self._offset.setdefault(b["block_id"], pos)
+            pos += len(b["text"]) + 1
+        self._regions = [(a, z) for a, z, kind in scan_quotes(full, resets) if kind == "direct"]
+
+    def of(self, bid: str) -> tuple[int, list[tuple[int, int]]]:
+        """(전체에서의 시작 위치, 이 블록과 겹치는 직접 인용 구간(전체 기준))."""
+        if bid not in self._cache:
+            t, base = self._text[bid], self._offset[bid]
+            regions = {r for r in self._regions if r[0] < base + len(t) and r[1] > base}
+            regions |= {(a + base, z + base) for a, z, kind in scan_quotes(t) if kind == "direct"}
+            self._cache[bid] = (base, sorted(regions))
+        return self._cache[bid]
+
+
 def quote_regions(text: str) -> list[tuple[int, int, str]]:
     """따옴표로 감싼 바깥 구간 [시작, 끝) (따옴표 포함)과 종류('direct' | 'single').
 
@@ -130,8 +172,121 @@ _NEG = re.compile(r"않|없|아니|아닌|아님|아냐|아닙|(?<![가-힣])안
 
 
 def count_negations(s: str) -> int:
-    """부정어 개수. 안/않/없/아니(아닌·아님·아냐·아닙 포함)/못과 한 글자 접두형(못간다·안했다). 불·무 접두(불가능, 무관 등)는 세지 않는다."""
-    return len(_NEG.findall(s or ""))
+    """부정어 개수. 안/않/없/아니(아닌·아님·아냐·아닙 포함)/못과 한 글자 접두형(못간다·안했다). 불·무 접두(불가능, 무관 등)는 세지 않는다. 자모가 분해된(NFD) 글은 합친 사본으로 센다."""
+    return len(_NEG.findall(unicodedata.normalize("NFC", s or "")))
+
+
+# ---------------------------------------------------------------- 글자 그대로 견주기
+
+# 고친 기사에 자동으로 넣을 수정은 그 문단의 숫자, 따옴표 안, 입장 표현이 고치기 전과 글자 그대로여야 한다(UDEC-44).
+# 뜻이나 단위를 풀지 않으므로 '5퍼센트'를 '5%'로, '3억원이다'를 '3억원이라고'로 바꿔도 걸린다. 입장·취재 표현은 다음 어절까지 견준다('해명을 요구했다'와 '해명을 들었다').
+# 놓치는 것이 다른 검사 한 벌(edit_checks_context)과 함께 쓰고, 한쪽에서라도 걸리면 넣지 않는다(UDEC-45).
+# 한계: 한글로 쓴 수(두 명), 숫자 앞뒤에서 뜻을 바꾸는 말(약·영하·넘는), 아래 목록에 없는 입장 표현은 보지 않는다.
+_ENDS_IN_NUMBER = re.compile(r"\d[십백천만억조]*여?$|^[십백천만억조]+여?$")
+_BOUND = re.compile(r"이상|이하|미만|초과")
+_STANCE = re.compile(r"인정|부인|시인|해명|반박|반론|일축|답변|답하|응답|주장|거부|사과|동의")
+_REPORTING = re.compile(r"취재|확인|밝혀졌|드러났")
+_ASSERTED = re.compile(r"\S*(?:확인됐|확인했|밝혀졌|드러났)다\.?")            # 수정으로 빠져도 되는 취재 표현. '취재 중이다'가 빠지면 의혹이 사실로 바뀐다
+_SIGN = re.compile(r"[-+±−–×÷=~∼<>]")
+_SOURCE = re.compile(r"제보자|신고자|고발자|취재원")
+_AGE = re.compile(r"[1-9]0대(?: [초중후]반)?(?: [남여]성)?")
+_SOURCE_IS = re.compile(                                                    # 나이대가 제보자 본인의 것인 문장: '제보자는 시설팀 40대 여성으로,', '40대 제보자는'
+    rf"(?:(?:이|그|당시|해당|최초|익명의|공익) )?(?:(?:{_SOURCE.pattern})(?: [A-Z가-힣]{{1,4}}씨)?[은는] (?:\S*[^\s이가] ){{0,6}}(?<![을를] ){_AGE.pattern}"
+    rf"(?:이?다|였다|이었다|이며|이고|으?로(?:,| (?:알려|확인|전해|추정|파악)))|{_AGE.pattern}인? (?:{_SOURCE.pattern})[은는] )")
+_SENTENCE_GAP = re.compile(r"(?<=다\.)\s*")
+
+
+def _number_words(text: str) -> list[str]:
+    """숫자가 든 어절. 수로 끝난 어절은 띄어 쓴 단위일 수 있는 다음 어절까지 묶는다('3 억 원', '1억여 원으로')."""
+    t = unicodedata.normalize("NFKC", "".join(" " if c in _QUOTE_MARKS else c for c in text))
+    t = re.sub(r"(?<=\d)\.\s+(?=\d)", ".", t)                       # '2026. 10. 17.' 과 '2026.10.17' 은 같은 날짜다
+    t = re.sub(r"(?<=[%트])\s+(?=포인트)", "", t)
+    words = [w.lstrip("([{<·,").rstrip(".,;:!?)]}>·") for w in t.split()]
+    out = []
+    for i, w in enumerate(words):
+        if re.search(r"\d", w):
+            j = i + 1
+            while j < min(len(words), i + 4) and _ENDS_IN_NUMBER.search(words[j - 1]):
+                j += 1
+            out.append(" ".join(words[i:j]))
+    return out
+
+
+def _number_tokens(text: str) -> list[str]:
+    """숫자가 든 어절, 수로 끝난 어절의 다음 어절, 숫자 옆에 홀로 선 부호('~', '+')를 적힌 글자 그대로. '5% 포인트'와 '5%포인트'도 다르다.
+    떨어진 묶음 앞에는 ""를 넣어 '2025년 말 … 3월 2일'과 '2025년 3월 2일'을 가르고, 끝에는 문단의 계산·범위 부호를 붙인다."""
+    words, keep = text.split(), set()
+    for i, w in enumerate(words):
+        if any(c.isnumeric() for c in w):
+            keep.add(i)
+            if i + 1 < len(words) and (_ENDS_IN_NUMBER.search(w) or not re.search(r"\w", words[i + 1])):
+                keep.add(i + 1)
+            if i and not re.search(r"\w", words[i - 1]):
+                keep.add(i - 1)
+    out = [w for i in sorted(keep) for w in ([words[i]] if i - 1 in keep else ["", words[i]])]
+    return out and out + _SIGN.findall(text)
+
+
+def _phrases(word: re.Pattern, text: str) -> list[str]:
+    """그 낱말이 든 어절과 다음 어절('동의를 받았다', '부인할 예정이다'). 문장이 끝나는 어절이면 그 어절만."""
+    words = text.split()
+    return [w if i + 1 == len(words) or w[-1] in ".?!" else f"{w} {words[i + 1]}" for i, w in enumerate(words) if word.search(w)]
+
+
+def _reporting_changed(before: str, after: str) -> bool:
+    """취재 표현이 새로 생기거나 순서가 바뀌었는지, 단정이 아닌 취재 표현('취재 중이다')이 빠졌는지."""
+    a, i = _phrases(_REPORTING, after), 0
+    for p in _phrases(_REPORTING, before):
+        if i < len(a) and a[i] == p:
+            i += 1
+        elif not _ASSERTED.fullmatch(p):
+            return True
+    return i < len(a)
+
+
+def _quoted(text: str) -> list[str]:
+    """따옴표 구간들. 짝 없는 부호가 하나라도 있으면 어디가 인용인지 모르므로 첫 부호부터 마지막 부호까지 전부."""
+    marks = [i for i, c in enumerate(text) if c in _QUOTE_MARKS]
+    parts, pos = [], 0
+    for a, z in sorted([(a, z) for a, z, _ in quote_regions(text)] + [m.span() for m in _ASCII_SINGLE.finditer(text)]):
+        if z <= pos:
+            continue
+        if a < pos or not _QUOTE_MARKS.isdisjoint(text[pos:a]):
+            return [text[marks[0]:marks[-1] + 1]]
+        parts.append(text[a:z])
+        pos = z
+    return parts if _QUOTE_MARKS.isdisjoint(text[pos:]) else [text[marks[0]:marks[-1] + 1]]
+
+
+def drops_source_sentence(before: str, after: str) -> bool:
+    """제보자·취재원을 알아볼 단서가 든 문장만 통째로 지운 수정인지. 이때 함께 사라지는 숫자는 그 제보자의 나이대뿐이어야 하고, 따옴표나 입장 표현이 있으면 아니다."""
+    def other_numbers(x: str) -> bool:
+        m = _SOURCE_IS.match(x)
+        return any(c.isnumeric() for c in (_AGE.sub("", m[0]) + x[m.end():] if m else x))
+
+    had, left = ([x for x in _SENTENCE_GAP.split(unicodedata.normalize("NFC", s)) if x] for s in (before, after))
+    rest = iter(had)
+    if len(left) >= len(had) or not all(x in rest for x in left):
+        return False
+    return all(_SOURCE.search(x) and _QUOTE_MARKS.isdisjoint(x) and not _STANCE.search(x) and not other_numbers(x)
+               for x in (Counter(had) - Counter(left)))
+
+
+def literal_changes(before: str, after: str, without_dropped: str | None = None) -> list[str]:
+    """문단의 수정 전후에서 글자 그대로가 아닌 것의 코드: NUMBER_CHANGED, QUOTE_CHANGED, STANCE_CHANGED(취재 표현이 달라진 경우 포함).
+
+    제보자 문장을 지운 수정은 그 문장의 나이대가 사라지는 것이 정상이라 숫자만 지운 뒤의 문단(``without_dropped``)과 견준다."""
+    if without_dropped is None:
+        without_dropped = after if drops_source_sentence(before, after) else before
+    b, a, n = (unicodedata.normalize("NFC", s) for s in (before, after, without_dropped))
+    out = []
+    if _number_words(n) != _number_words(a) or _number_tokens(n) != _number_tokens(a) or _BOUND.findall(n) != _BOUND.findall(a):
+        out.append("NUMBER_CHANGED")
+    if _quoted(b) != _quoted(a):
+        out.append("QUOTE_CHANGED")
+    if _phrases(_STANCE, b) != _phrases(_STANCE, a) or _reporting_changed(b, a):
+        out.append("STANCE_CHANGED")
+    return out
 
 
 # ---------------------------------------------------------------- 고유명사 후보
@@ -154,16 +309,6 @@ def proper_noun_candidates(s: str) -> list[str]:
                     out.append(cand)
                 break
     return out
-
-
-# ---------------------------------------------------------------- 숫자+단위
-
-_UNITS = "퍼센트포인트|퍼센트|달러|위안|유로|%|원|억|만|천|백|조|명|건|개|세|살|년|월|일|시|분|초|배|위|곳|대|차|회|번|엔|km|kg|m"
-_NUM_UNIT = re.compile(r"(\d[\d]*(?:\.\d+)?)\s*(" + _UNITS + ")")
-
-
-def _num_unit_pairs(s: str) -> set[str]:
-    return {a + b for a, b in _NUM_UNIT.findall(_nocomma(s))}
 
 
 def _quote_kept(text: str, s: int, e: int, rs: int, re_: int, replacement: str) -> bool:
@@ -206,93 +351,56 @@ def check_replacement(
     if replacement == quote:
         return [Issue("NO_CHANGE", "warning", "replacement equals the original text")]
 
-    # 숫자: 새 숫자는 오류, 사라진 숫자·바뀐 단위는 경고
-    hay = _nocomma(full)
-    rep_nums = _NUM.findall(_nocomma(replacement))
-    seen: set[str] = set()
-    for tok in rep_nums:
-        if tok in seen:
-            continue
-        seen.add(tok)
-        if not num_in(tok, hay):
-            issues.append(Issue("NEW_NUMBER", "error", f"number '{tok}' does not appear in the article"))
-    rep_n = _nocomma(replacement)
-    for tok in dict.fromkeys(_NUM.findall(_nocomma(quote))):
-        if not num_in(tok, rep_n):
-            issues.append(Issue("NUMBER_REMOVED", "warning", f"number '{tok}' in the original is missing from the replacement"))
-    art_pairs = _num_unit_pairs(full)
-    for pair in sorted(_num_unit_pairs(replacement) - art_pairs):
-        tok = _NUM.match(pair).group(0)
-        if num_in(tok, hay):
-            issues.append(Issue("NUMBER_UNIT_CHANGED", "warning", f"'{pair}' (number with unit) does not appear in the article"))
-
-    # 따옴표: 새 인용 오류, 새 ‘’ 강조는 경고
-    full_compact = re.sub(r"\s+", "", full)
-    for rs, re_, kind in scan_quotes(replacement):             # CX1-3: 중첩된 안쪽 인용도 본다
-        inner = replacement[rs + 1:re_ - 1]
-        compact = re.sub(r"\s+", "", inner)
-        if not compact:
-            continue
-        if kind == "direct":
-            if inner not in full:                              # CX1-2: 원고의 직접인용은 공백까지 원문 그대로 비교한다(G-D13 의 공백 제거 대조는 수집 자료용)
-                issues.append(Issue("NEW_QUOTE", "error", f"quoted text “{inner[:30]}” does not appear in the article"))
-        elif compact not in full_compact:
-            issues.append(Issue("NEW_SINGLE_QUOTE", "warning", f"‘…’ text '{inner[:30]}' does not appear in the article"))
-
-    # 직접인용 구간 내부 변경
     if isinstance(block_id, str) and isinstance(start, int) and not isinstance(start, bool):
         occurrences = [(block_id, start, start + len(quote))]
     else:
         occurrences = [(bid, s, e) for bid, t in blocks for (s, e) in find_all(t, quote)]
     text_of = dict(blocks)
-    # CX1-3: 인용 상태를 블록 경계 너머로 추적한다(블록을 \n 으로 이은 전체에서 스캔, 섹션이 바뀌는 곳에서만 끊는다). 위치는 전체 기준으로 옮겨 비교한다.
-    offsets: dict[str, int] = {}
-    resets: set[int] = set()
-    pos = 0
-    prev_section = None
-    for b in (article["blocks"] if isinstance(article, dict) else []):
-        offsets.setdefault(b["block_id"], pos)
-        if prev_section is not None and b.get("section") != prev_section:
-            resets.add(pos)
-        prev_section = b.get("section")
-        pos += len(b["text"]) + 1
-    regions_full = scan_quotes(full, resets)
-    reported: set[tuple[str, int]] = set()
+    occurrences = [(bid, s, e) for bid, s, e in occurrences if quote and bid in text_of and 0 <= s and text_of[bid][s:e] == quote]      # 틀린 위치는 스키마·교차검증이 알린다
+
+    # 숫자·따옴표 안·입장 표현: 문단 전체의 수정 전후를 견준다('3' -> '5' 만 바꿔도 '3억 원' -> '5억 원' 으로 읽는다)
+    known = set(re.findall(r"\d+", _nocomma(full)))
+    unclear = unclear_sections(article)
+    sections = {b["block_id"]: b.get("section") for b in article["blocks"]}
+    found: dict[str, None] = {}
+    for before, after in dict.fromkeys((text_of[bid], text_of[bid][:s] + replacement + text_of[bid][e:]) for bid, s, e in occurrences) or [(quote, replacement)]:
+        for n in dict.fromkeys(re.findall(r"\d+", _nocomma(after))):
+            if n not in known:
+                issues.append(Issue("NEW_NUMBER", "error", f"number '{n[:40]}' does not appear in the article"))
+        found.update(dict.fromkeys(literal_changes(before, after)))
+    if any(sections[bid] in unclear for bid, _, _ in occurrences):
+        found["QUOTE_CHANGED"] = None
+    from . import edit_checks_context               # 이 모듈의 함수를 쓰므로 여기서 부른다
+    found.update(dict.fromkeys(edit_checks_context.changes(quote, replacement, article, occurrences)))
+    message = {"NUMBER_CHANGED": "the paragraph's numbers are not letter for letter the same after the edit",
+               "QUOTE_CHANGED": "text in quotation marks is not letter for letter the same after the edit, or the quotation marks do not pair up",
+               "STANCE_CHANGED": "a party's position (admitted, denied, rebutted) or a reporting step differs after the edit"}
+    issues += [Issue(code, "warning", message[code]) for code in found]
+
+    # 직접인용: 기사에 없는 새 인용과 원래 인용 안쪽의 변경은 오류. 공백까지 원문 그대로 비교한다(G-D13 의 공백 제거 대조는 수집 자료용)
+    inners = [replacement[a + 1:z - 1] for a, z, kind in scan_quotes(replacement) if kind == "direct"]       # 중첩된 안쪽 인용도 본다
+    issues += [Issue("NEW_QUOTE", "error", f"quoted text “{inner[:30]}” does not appear in the article") for inner in inners if inner.strip() and inner not in full]
+    layout = _QuoteLayout(article["blocks"], full)
+    reported: set[str] = set()
     for bid, s, e in occurrences:
-        btext = text_of.get(bid, "")
-        if btext[s:e] != quote:
-            continue
-        g = offsets.get(bid, 0)
+        g, regions = layout.of(bid)
         s, e = s + g, e + g
-        text = full
-        contained: list[tuple[int, int]] = []       # 수정 구간 안에 통째로 들어간 직접인용
-        partial = False                              # 일부만 겹치는 인용이 있는지(있으면 교체문의 짝 없는 부호가 정당할 수 있다)
-        for rs, re_, kind in regions_full:
+        contained: set[str] = set()                  # 수정 구간 안에 통째로 들어간 인용의 안쪽 문구
+        partial = changed = False                    # partial: 일부만 겹치는 인용이 있으면 교체문의 짝 없는 부호가 정당할 수 있다
+        for rs, re_ in regions:
             if re_ <= s or rs >= e:
                 continue
             if s <= rs and re_ <= e:
-                if kind == "direct":
-                    contained.append((rs, re_))
-                continue  # 인용 전체가 수정 구간 안: 아래 V1 검사로 다룬다
-            partial = True
-            if _quote_kept(text, s, e, rs, re_, replacement):
-                continue
-            key = (bid, rs)
-            if key in reported:
-                continue
-            reported.add(key)
-            if kind == "direct":
-                issues.append(Issue("DIRECT_QUOTE_CHANGED", "error", f"edit changes text inside a direct quote in block '{bid}'"))
+                contained.add(full[rs + 1:re_ - 1])
             else:
-                issues.append(Issue("SINGLE_QUOTE_CHANGED", "warning", f"edit changes text inside ‘…’ in block '{bid}'"))
-        if contained and (bid, contained[0][0]) not in reported:
-            # V1: 수정 구간이 직접인용을 통째로 덮을 때, 교체문은 그 인용을 없애거나 안쪽 문구를 그대로 두어야 한다.
-            allowed = {text[a + 1:b - 1] for a, b in contained}               # CX1-2: 공백까지 원문 그대로
-            changed = any(k == "direct" and replacement[a + 1:b - 1] not in allowed
-                          for a, b, k in scan_quotes(replacement))
-            if changed or (not partial and has_unpaired_direct_mark(replacement)):
-                reported.add((bid, contained[0][0]))
-                issues.append(Issue("DIRECT_QUOTE_CHANGED", "error", f"edit replaces a whole direct quote in block '{bid}' with text other than its own words"))
+                partial = True
+                changed = changed or not _quote_kept(full, s, e, rs, re_, replacement)
+        # 수정 구간이 인용을 통째로 덮을 때, 교체문은 그 인용을 없애거나 안쪽 문구를 그대로 두어야 한다
+        if contained and (any(inner not in contained for inner in inners) or (not partial and has_unpaired_direct_mark(replacement))):
+            changed = True
+        if changed and bid not in reported:
+            reported.add(bid)
+            issues.append(Issue("DIRECT_QUOTE_CHANGED", "error", f"edit changes the words of a direct quote in block '{bid}'"))
 
     # 부정어
     nq, nr = count_negations(quote), count_negations(replacement)

@@ -840,11 +840,18 @@ def _prune(od: Path, keep: int, current_name: str) -> int:
 def open_current(od: str | Path | None = None) -> "SqliteCorpus | None":
     """``CURRENT`` 포인터가 가리키는 색인을 연다. 색인이 아예 없으면 None, 있는데 열 수 없으면 CorpusError."""
     d = Path(od) if od is not None else index_dir()
+    try:
+        return _open_current(d)
+    except OSError as e:               # 폴더·파일 조회 권한이 없는 경우까지 한 종류의 오류로 돌려준다
+        raise CorpusError(f"index folder is unreadable ({type(e).__name__})") from None
+
+
+def _open_current(d: Path) -> "SqliteCorpus | None":
     ptr = d / CURRENT_POINTER
     if ptr.is_file():
         try:
             name = ptr.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, ValueError):
             raise CorpusError("index pointer is unreadable") from None
         if not _INDEX_RE.match(name):
             raise CorpusError("index pointer is malformed")
@@ -868,14 +875,21 @@ _EXTRA_KEYS = ("case_number", "institution", "outcome_type", "issue_tags", "risk
 class SqliteCorpus(Corpus):
     def __init__(self, path: str | Path):
         self._path = Path(path)
+        self._db = None
         try:
             self._db = sqlite3.connect(self._path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True, check_same_thread=False)
             self._db.row_factory = sqlite3.Row
             meta = {r["key"]: r["value"] for r in self._db.execute("SELECT key, value FROM meta")}
         except sqlite3.Error as e:
+            if self._db is not None:
+                self._db.close()           # 연 채로 두면 Windows 에서 그 파일을 지우거나 바꿀 수 없다
             raise CorpusError(f"cannot open index: {type(e).__name__}") from None
         if meta.get("format") not in READABLE_FORMATS:
+            self._db.close()
             raise CorpusError("index format is not supported (rebuild it with the build_index command)")
+        if not meta.get("snapshot_id"):
+            self._db.close()
+            raise CorpusError("index metadata has no snapshot_id")
         self._meta = meta
         self._legacy = meta.get("format") == "pdr-index-3"      # chunk_kind 열·passage_alias 표 없음
         self._has_ne = meta.get("format") == INDEX_FORMAT        # bigram_terms.ne 열(어절 경계 가중). 3·4번 형식은 이전 2글자 점수(롤백 경로)

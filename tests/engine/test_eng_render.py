@@ -29,8 +29,8 @@ def report(findings, **kw):
 def test_first_line_and_four_columns(example_review):
     t = render.render_table(example_review)
     lines = t.splitlines()
-    assert lines[0] == "별(★)은 실제 분쟁 발생 확률이 아니라 검토 우선순위입니다."
-    assert "| 문제 요소 | 검토 필요도 | 사유 | 추천 수정안 |" in lines
+    assert lines[0] == "별(★)은 실제 분쟁 발생 확률이 아니라 검토 우선순위입니다. 이 결과는 법률 자문이 아닙니다."
+    assert "| 문제 표현 | 검토 필요도 | 이유 | 이렇게 고치세요 |" in lines
     row = next(l for l in lines if "finding-001" in l)
     cells = [c.strip() for c in row.strip("|").split(" | ")]
     assert len(cells) == 4
@@ -84,7 +84,7 @@ def test_cells_are_escaped_and_truncated():
 
 def test_empty_report_variants():
     t = render.render_table(report([], overall_status="no_actionable_findings", coverage_notes=["범위 안내 한 줄"]))
-    assert "법적 안전을 보장" in t and "범위 안내 한 줄" in t and "| 문제 요소" not in t
+    assert "법적 안전을 보장" in t and "범위 안내 한 줄" in t and "| 문제 표현" not in t
     assert "partial" in render.render_table(report([]))
 
 

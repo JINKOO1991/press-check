@@ -257,6 +257,11 @@ def _decide(payload):
 
 
 def main():
+    for stream in (sys.stdin, sys.stdout):      # 한국어 Windows 의 파이프 기본 인코딩(cp949)으로는 한글 입력을 읽지 못해 검사가 조용히 꺼진다
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
     try:
         payload = json.loads(sys.stdin.read())
         if not isinstance(payload, dict):

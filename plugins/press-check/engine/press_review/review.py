@@ -16,7 +16,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import config, contact_mask, contracts, corpus_sqlite, edit_checks, hashing, logsafe, render, revision
+from . import config, contact_mask, contracts, corpus_sqlite, edit_checks, hashing, logsafe, render, revision, textspan
 from .article_io import parse_plaintext_ex
 from .store import EphemeralStore
 
@@ -75,18 +75,23 @@ def _shape_errors(f: dict, where: str) -> list[str]:
             for j, r in enumerate(se["required_verification"]):
                 if not isinstance(r, str):
                     out.append(f"{where}.suggested_edit.required_verification[{j}]: must be a string")
+    if any(textspan.has_lone_surrogate(s) for s in contracts._walk_strings(f)):
+        out.append(f"{where}: invalid Unicode text (lone surrogate)")
+    for key in ("finding_id", "issue_category"):
+        if key in f and not (isinstance(f[key], str) and f[key]):
+            out.append(f"{where}.{key}: must be a non-empty string")
     for key in ("risk_channels", "counter_considerations"):
         if key in f and not isinstance(f[key], list):
             out.append(f"{where}.{key}: must be a list")
     return out
 
 
-def _normalize_finding(idx: int, f: Any, article_blocks: dict, corpus: Any, errs: list[str], warns: list[str]) -> dict | None:
+def _normalize_finding(idx: int, f: Any, article: dict, corpus: Any, errs: list[str], warns: list[str]) -> dict | None:
     if not isinstance(f, dict):
         errs.append(f"findings[{idx}]: must be an object")
         return None
-    fid = f.get("finding_id") or f"finding-{idx + 1:03d}"
-    where = f"findings[{idx}]({fid})"
+    fid = f.get("finding_id", f"finding-{idx + 1:03d}")
+    where = f"findings[{idx}]" + (f"({fid})" if isinstance(fid, str) and not textspan.has_lone_surrogate(fid) else "")
     shape = _shape_errors(f, where)
     if shape:                       # CX1-7: 정규화(순회·append) 전에 구조·타입을 검증한다. 예외 대신 finding별 오류 목록을 돌려준다
         errs.extend(shape)
@@ -131,14 +136,10 @@ def _normalize_finding(idx: int, f: Any, article_blocks: dict, corpus: Any, errs
             if isinstance(r, dict) and isinstance(r.get("span"), dict) and isinstance(r.get("replacement"), str):
                 jobs.append((r["span"], r["replacement"], f"related_edits[{j}]"))
         for span, rep, label in jobs:
-            quote = span.get("quote")
-            if not isinstance(quote, str):
-                continue
-            issues = edit_checks.check_replacement(
-                quote, rep, {"blocks": [{"block_id": k, "text": v} for k, v in article_blocks.items()]},
-                block_id=span.get("block_id") if isinstance(span.get("block_id"), str) and isinstance(span.get("start"), int) else None,
-                start=span.get("start") if isinstance(span.get("start"), int) else None,
-            )
+            quote, bid, start = span.get("quote"), span.get("block_id"), span.get("start")
+            if not isinstance(quote, str) or not isinstance(bid, str) or type(start) is not int:
+                continue                    # 좌표가 빠진 수정안은 스키마 검증이 거절한다
+            issues = edit_checks.check_replacement(quote, rep, article, block_id=bid, start=start)
             for i in issues:
                 if i.level == "error":
                     errs.append(f"{where}.suggested_edit.{label}: [{i.code}] {i.message}")
@@ -272,12 +273,14 @@ def build_report_ex(
         return BuildResult(None, ["findings must be a list"])
     if explanations is not None and not isinstance(explanations, dict):
         return BuildResult(None, ["explanations must be an object keyed by finding_id"])
+    if any(textspan.has_lone_surrogate(s) for s in contracts._walk_strings([explanations, coverage_notes])):
+        return BuildResult(None, ["explanations or coverage_notes: invalid Unicode text (lone surrogate)"])
 
     errs: list[str] = []
     warns: list[str] = []
     blocks = {b["block_id"]: b["text"] for b in article["blocks"]}
     order = {b["block_id"]: i for i, b in enumerate(article["blocks"])}
-    norm = [_normalize_finding(i, f, blocks, corpus, errs, warns) for i, f in enumerate(findings)]
+    norm = [_normalize_finding(i, f, article, corpus, errs, warns) for i, f in enumerate(findings)]
     good = [f for f in norm if f is not None]
     good.sort(key=lambda f: _sort_key(f, order))
     _flow_warnings(article, good, warns)
@@ -413,6 +416,8 @@ def prepare_article(
             art["publication_date"] = publication_date
     errs = contracts.validate_article(art)
     if errs:
+        if text is not None and not any(b["section"] == "body" for b in art["blocks"]):
+            errs = ["본문이 없습니다. 첫 줄은 제목으로 봅니다. 제목 아래에 빈 줄을 두고 본문까지 붙여 넣어 주세요."]
         return {"ok": False, "errors": errs}
     digest, mode = hashing.article_sha256(art)
     handle = "art-" + uuid.uuid4().hex[:12]

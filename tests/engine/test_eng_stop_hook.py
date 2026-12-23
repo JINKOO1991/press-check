@@ -108,6 +108,14 @@ def test_slash_draft_done_only_prepare_blocks(tmp_path):
     _assert_block(_hook(tmp_path, e, DONE))
 
 
+def test_hook_reads_utf8_when_pipe_default_is_cp949(tmp_path):
+    payload = {"hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": "검토했습니다.",
+               "transcript_path": str(_write(tmp_path, [_slash(), _meta()] + _review_calls()))}
+    env = {**os.environ, "PYTHONIOENCODING": "cp949", "PYTHONUTF8": "0"}
+    r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload, ensure_ascii=False).encode("utf-8"), capture_output=True, env=env, timeout=20)
+    assert json.loads(r.stdout.decode("utf-8"))["decision"] == "block"
+
+
 def test_undone_header_allows(tmp_path):
     _assert_allow(_hook(tmp_path, [_slash(), _meta()], "  \n" + UNDONE + "\n설명"))
 

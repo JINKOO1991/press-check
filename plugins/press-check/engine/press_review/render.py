@@ -7,8 +7,8 @@ from . import config
 
 STAR_NOTE = "별(★)은 실제 분쟁 발생 확률이 아니라 검토 우선순위입니다."
 STAR_MEANING = {1: "★☆☆ 확인 권고", 2: "★★☆ 수정·보강 검토", 3: "★★★ 발행 전 집중 검토"}
-NOTICE_LINE = "이 결과는 법률 자문이 아닙니다. 검토 보조 자료이며 별(★)은 분쟁·패소 확률이 아닙니다."
-HEADER = "| 문제 요소 | 검토 필요도 | 사유 | 추천 수정안 |"
+NOTICE_LINE = STAR_NOTE + " 이 결과는 법률 자문이 아닙니다."
+HEADER = "| 문제 표현 | 검토 필요도 | 이유 | 이렇게 고치세요 |"
 MAX_QUOTE_CELL = 60
 
 _DETAIL_LABELS = [
@@ -49,7 +49,7 @@ def render_table(report: dict, top_n: int = config.DISPLAY_TOP_N) -> str:
     findings = sorted(report["findings"], key=lambda f: -f["priority_stars"])  # 안정 정렬: 같은 별은 입력 순서(원문 위치순)
     shown = findings[: max(0, top_n)]
     hidden = len(findings) - len(shown)
-    lines = [STAR_NOTE, NOTICE_LINE]
+    lines = [NOTICE_LINE]
     if report.get("execution_mode") == "synthetic_example":
         lines.append("합성(예제) 실행입니다. 근거 passage는 실제 판결·결정이 아니며 법적 판단에 쓸 수 없습니다.")
     lines.append("")
@@ -89,7 +89,7 @@ def render_detail(report: dict, finding_id: str, explanation: dict | None) -> st
         f"## {f['finding_id']}: {f['issue_category']}",
         "",
         f"- 문제 구절: “{sp['quote']}” ({sp['block_id']}, code point {sp['start']}-{sp['end']})",
-        f"- 검토 필요도: {STAR_MEANING[f['priority_stars']]} ({STAR_NOTE})",
+        f"- 검토 필요도: {STAR_MEANING[f['priority_stars']]}",
         f"- 근거 확신도: {f['review_confidence']} / 검증 상태: {f['validation_status']}",
         f"- 위험 채널: {', '.join(f['risk_channels']) or '(없음)'}",
         f"- 사유: {f['reason_short']}",

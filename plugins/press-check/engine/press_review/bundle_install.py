@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -146,9 +147,26 @@ def _verify_index(path: Path) -> None:
         db.close()
 
 
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def install_bundle(*, data_dir: Path | None = None, base_url: str | None = None, expected_sha256: str | None = None,
                    fetch: Callable[[str], BinaryIO] | None = None) -> dict:
     """번들을 내려받아 검증하고 CURRENT 로 지정한다. 돌려주는 dict 는 건수·경로·해시뿐이다. 실패는 BundleError."""
+    try:
+        return _install(data_dir=data_dir, base_url=base_url, expected_sha256=expected_sha256, fetch=fetch)
+    except PermissionError:
+        raise BundleError("데이터 폴더에 쓸 수 없다. Claude Code를 모두 닫고 다시 실행하거나 폴더 권한을 확인하세요. 기존 색인은 그대로다.") from None
+    except (OSError, http.client.HTTPException) as e:
+        raise BundleError(f"설치를 마치지 못했다({type(e).__name__}). 기존 색인은 그대로다.") from None
+
+
+def _install(*, data_dir: Path | None, base_url: str | None, expected_sha256: str | None, fetch: Callable[[str], BinaryIO] | None) -> dict:
     pin = _pin()
     base = base_url or config.BUNDLE_RELEASE_BASE_URL
     if placeholder_url(base):
@@ -166,15 +184,22 @@ def install_bundle(*, data_dir: Path | None = None, base_url: str | None = None,
     try:
         with fetch(base + config.BUNDLE_INFO_NAME) as s:
             info = _parse_info(_read_limited(s, MAX_INFO_BYTES))
-    except (urllib.error.URLError, OSError) as e:
+    except (OSError, http.client.HTTPException) as e:
         raise BundleError(f"판본 정보를 내려받지 못했다({type(e).__name__}). 기존 색인은 그대로다.") from None
     if pin is not None and (info["file"], info["size_bytes"], info["sha256"]) != (pin[2], pin[1], pin[0]):
         raise BundleError("판본 정보의 파일 이름·크기·sha256 이 이 빌드에 고정된 값과 다르다. 내려받지 않았다.")
     if expected_sha256 is not None and expected_sha256.lower() != info["sha256"]:
         raise BundleError("공지한 sha256 과 판본 정보의 sha256 이 다르다. 설치하지 않았다.")
+    if info["file"] != f"corpus-{info['snapshot_id']}.sqlite":        # 이미 있는 파일을 다시 쓰는 경로에서도 판본 정보가 어긋나면 멈춘다
+        raise BundleError("판본 정보의 snapshot_id 와 파일 이름이 다르다. 설치하지 않았다.")
 
     od = (Path(data_dir) / corpus_sqlite.INDEX_DIR_NAME) if data_dir is not None else corpus_sqlite.index_dir()
     config.private_mkdir(od)
+    target = od / info["file"]
+    if target.is_file() and target.stat().st_size == info["size_bytes"] and _file_sha256(target) == info["sha256"]:
+        corpus_sqlite._write_pointer(od, target.name)      # 같은 파일이 이미 있으면 다시 받지 않고 지정만 한다(서버가 열고 있는 파일을 바꾸지 않는다)
+        return {"status": "already_installed", "snapshot_id": target.stem[len("corpus-"):], "path": str(target), "sha256": info["sha256"],
+                "size_bytes": info["size_bytes"], "passage_count": info.get("passage_count")}
     if shutil.disk_usage(od).free < info["size_bytes"] + (64 << 20):
         raise BundleError("저장 공간이 부족하다. 기존 색인은 그대로다.")
     tmp = od / f".bundle-download-{os.getpid()}.tmp"
@@ -188,7 +213,9 @@ def install_bundle(*, data_dir: Path | None = None, base_url: str | None = None,
                         raise BundleError("내려받은 크기가 판본 정보보다 크다. 설치하지 않았다.")
                     h.update(chunk)
                     out.write(chunk)
-        except (urllib.error.URLError, OSError) as e:
+        except PermissionError:
+            raise
+        except (OSError, http.client.HTTPException) as e:
             raise BundleError(f"색인을 내려받지 못했다({type(e).__name__}). 기존 색인은 그대로다.") from None
         if n != info["size_bytes"] or h.hexdigest() != info["sha256"]:
             raise BundleError("내려받은 파일의 크기 또는 sha256 이 판본 정보와 다르다. 설치하지 않았고 기존 색인은 그대로다.")
@@ -210,7 +237,6 @@ def install_bundle(*, data_dir: Path | None = None, base_url: str | None = None,
             raise BundleError("색인 안의 snapshot 과 파일 이름이 다르다. 설치하지 않았다.")
         _verify_index(tmp)
         os.chmod(tmp, 0o600)
-        target = od / info["file"]
         os.replace(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)

@@ -73,11 +73,18 @@ def _finding(**se):
 
 
 @pytest.mark.parametrize("se", [{"related_edits": 1}, {"related_edits": "x"}, {"related_edits": [1]}, {"required_verification": 5},
-                                {"required_verification": None}, {"related_edits": None}])
+                                {"required_verification": None}, {"related_edits": None}, {"replacement": "검" + chr(0xD800)}])
 def test_cx1_7_malformed_finding_fields_return_errors_not_exceptions(corpus, mk_article, se):
     a = mk_article([("title", "title", "제목"), ("p1", "body", "경찰이 수사 중이다.")])
     res = review.build_report_ex(a, [_finding(**se)], {}, corpus, now=NOW)
     assert res.report is None and res.errors and any("finding-001" in e for e in res.errors)
+
+
+@pytest.mark.parametrize("key", ["finding_id", "issue_category"])
+def test_non_string_finding_labels_return_errors(corpus, mk_article, key):
+    a = mk_article([("title", "title", "제목"), ("p1", "body", "경찰이 수사 중이다.")])
+    res = review.build_report_ex(a, [{**_finding(), key: ["x"]}], {}, corpus, now=NOW)
+    assert res.report is None and any(key in e for e in res.errors)
 
 
 # ---- CX1-8: counter 신호

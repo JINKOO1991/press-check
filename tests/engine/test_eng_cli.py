@@ -28,8 +28,8 @@ def test_review_prints_table(tmp_path):
     p = cli("review", "--input", ARTICLE, "--provider", "mock", "--now", NOW, cwd=tmp_path, home=tmp_path)
     assert p.returncode == 0, p.stderr
     lines = p.stdout.splitlines()
-    assert lines[0] == "별(★)은 실제 분쟁 발생 확률이 아니라 검토 우선순위입니다."
-    assert "| 문제 요소 | 검토 필요도 | 사유 | 추천 수정안 |" in lines
+    assert lines[0] == "별(★)은 실제 분쟁 발생 확률이 아니라 검토 우선순위입니다. 이 결과는 법률 자문이 아닙니다."
+    assert "| 문제 표현 | 검토 필요도 | 이유 | 이렇게 고치세요 |" in lines
     assert "★★★" in p.stdout and "회사 돈 빼돌린 혐의…경찰, 대표 수사" in p.stdout
     assert "file_bytes" in p.stdout
     assert list(tmp_path.iterdir()) == []                                  # 디스크 무기록

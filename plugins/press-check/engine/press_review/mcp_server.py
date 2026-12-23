@@ -232,8 +232,10 @@ def _ok(text: str, structured: dict) -> dict:
     return {"content": [{"type": "text", "text": text}], "structuredContent": structured, "isError": False}
 
 
-def _err(errors: list[str], extra: dict | None = None) -> dict:
-    errors = _clean_all(errors)
+def _err(errors: list[str], extra: dict | None = None, *, clean: bool = True) -> dict:
+    """clean=False 는 서버가 직접 쓴 안내(설치 명령처럼 잘리면 못 쓰는 문장)에만 쓴다. 입력에서 온 문구는 줄이고 가린다."""
+    if clean:
+        errors = _clean_all(errors)
     body = {"ok": False, "errors": errors, **(extra or {})}
     text = "오류:\n" + "\n".join(f"- {e}" for e in errors)
     return {"content": [{"type": "text", "text": text}], "structuredContent": body, "isError": True}
@@ -241,14 +243,14 @@ def _err(errors: list[str], extra: dict | None = None) -> dict:
 
 def _no_index_errors() -> list[str]:
     od = corpus_sqlite.index_dir()
-    return [
-        f"실자료 검색 색인이 없거나 열 수 없어 합성 근거를 쓰지 않습니다. 조회한 데이터 폴더: {od.parent}, 색인 경로: {od}.",
-        "번들 색인(판례·헌법재판소 결정·법고을 판결, 구조화 완료본)을 설치하세요: python3 -m press_review install-bundle",
-        f"위 명령은 PYTHONPATH={config.PACKAGE_DIR.parent} 로 실행합니다.",
-        "번들은 출시 전이라 릴리스 위치가 정해지기 전에는 설치되지 않습니다. 설치한 뒤 Claude Code를 다시 시작하세요.",
-        "이미 색인이 있는 폴더가 있으면 PRESS_DISPUTE_DATA_DIR 환경변수로 지정하고 Claude Code를 다시 시작하세요.",
+    out = [
+        f"판례 자료(검색 색인)가 설치되지 않았거나 열 수 없어 검토를 진행할 수 없습니다. 합성 근거는 쓰지 않습니다. 조회한 데이터 폴더: {od.parent}, 색인 경로: {od}.",
+        f"설치 명령(셸에서 그대로 실행): {config.install_command(od.parent)}",
+        "설치한 뒤 Claude Code를 다시 시작하세요. 이미 색인이 있는 폴더가 있으면 PRESS_DISPUTE_DATA_DIR 환경변수로 지정하고 다시 시작해도 됩니다.",
         "기능 시험용 합성 자료로 돌리려면 PRESS_REVIEW_ALLOW_SYNTHETIC=1 을 설정하세요. 합성 근거는 실제 사례가 아닙니다. corpus_status 는 항상 동작합니다.",
     ]
+    other = corpus_mod.other_index_notice(od)
+    return out + [other] if other else out
 
 
 def _render_result(tool: str, res: dict) -> dict:
@@ -404,7 +406,7 @@ class Server:
         if errs:
             return _err([e.replace("$", "arguments", 1) for e in errs])
         if name in ("search_cases", "submit_report") and self.corpus.is_fixture and not config.allow_synthetic():
-            return _err(_no_index_errors())
+            return _err(_no_index_errors(), clean=False)
         if name == "prepare_article":
             res = review.prepare_article(self.store, **args)
         elif name == "search_cases":

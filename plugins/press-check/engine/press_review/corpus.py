@@ -217,8 +217,18 @@ def _has_current_index(od: Path) -> bool:
     try:
         name = (od / corpus_sqlite.CURRENT_POINTER).read_text(encoding="utf-8").strip()
         return corpus_sqlite._INDEX_RE.match(name) is not None and (od / name).is_file()
-    except OSError:
+    except (OSError, ValueError):
         return False
+
+
+def other_index_notice(od: Path) -> str:
+    """선택된 폴더에는 색인이 없고 기본 위치에는 있을 때의 안내. 없으면 빈 문자열. 자동으로 그 색인을 쓰지는 않는다."""
+    from . import corpus_sqlite      # 순환 import 를 피한다
+    dflt = config.default_data_dir()
+    if dflt == od.parent or not _has_current_index(dflt / corpus_sqlite.INDEX_DIR_NAME):
+        return ""
+    return (f"기본 위치 {dflt} 에는 색인이 있습니다(선택된 폴더와 다름, 자동 채택하지 않음)."
+            f" PRESS_DISPUTE_DATA_DIR={dflt} 를 설정하고 다시 시작하세요.")
 
 
 def load_default() -> Corpus:
@@ -239,11 +249,11 @@ def load_default() -> Corpus:
     else:
         if live is not None:
             return live
-        fx_notice = f"실자료 미적재: 검색 색인이 없어 합성 코퍼스를 씁니다. {where}. 번들 색인을 설치한 뒤 서버를 다시 시작하세요(PYTHONPATH=<플러그인 폴더>/engine python3 -m press_review install-bundle)."
-        dflt = config.default_data_dir()
-        if dflt != od.parent and _has_current_index(dflt / corpus_sqlite.INDEX_DIR_NAME):
-            fx_notice += (f" 기본 위치 {dflt} 에는 색인이 있습니다(선택된 폴더와 다름, 자동 채택하지 않음)."
-                          f" PRESS_DISPUTE_DATA_DIR={dflt} 를 설정하고 다시 시작하세요.")
+        fx_notice = f"실자료 미적재: 검색 색인이 없어 합성 코퍼스를 씁니다. {where}."
+    fx_notice += f" 번들 색인을 설치한 뒤 서버를 다시 시작하세요. 설치 명령: {config.install_command(od.parent)}"
+    other = other_index_notice(od)
+    if other:
+        fx_notice += " " + other
     fx = FixtureCorpus()
     fx.fallback_notice = fx_notice
     return fx

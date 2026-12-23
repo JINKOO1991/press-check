@@ -2,6 +2,7 @@
 import copy
 import datetime as dt
 import json
+import shlex
 import sqlite3
 import sys
 from pathlib import Path
@@ -149,8 +150,8 @@ def test_ingestion_cli_build_index(data, capsys):
 def test_case_number_parsing():
     assert cs.case_numbers("2023다240763, 240770") == ["2023다240763", "2023다240770"]
     assert cs.case_numbers("2008다27301,27318") == ["2008다27301", "2008다27318"]
-    assert cs.case_numbers("2025서울조정432·433/434·435") == ["2025서울조정432", "2025서울조정433", "2025서울조정434", "2025서울조정435"]
-    assert cs.case_numbers("2025서울조정1362‧1363‧1364") == ["2025서울조정1362", "2025서울조정1363", "2025서울조정1364"]
+    assert cs.case_numbers("2098서울조정901·902/903·904") == ["2098서울조정901", "2098서울조정902", "2098서울조정903", "2098서울조정904"]
+    assert cs.case_numbers("2098서울조정9001‧9002‧9003") == ["2098서울조정9001", "2098서울조정9002", "2098서울조정9003"]
     assert cs.case_numbers("99다6203") == ["99다6203"]
     assert cs.case_numbers("2019다 12345") == ["2019다12345"]
     assert cs.case_numbers("2019다12345ㆍ2020다 6789") == ["2019다12345", "2020다6789"]
@@ -303,7 +304,38 @@ def test_fallback_warning_names_searched_paths(tmp_path, monkeypatch):
     c = corpus_mod.load_default()
     w = " ".join(review.corpus_status(c)["warnings"])
     assert c.is_fixture and w.startswith("실자료 미적재: 검색 색인이 없어 합성 코퍼스를 씁니다")
-    assert str(data) in w and str(data / "index") in w and "PRESS_DISPUTE_DATA_DIR=" not in w
+    assert str(data) in w and str(data / "index") in w and "기본 위치" not in w
+    assert config.install_command(data) in w      # 서버가 보는 폴더에 설치하는 명령
+
+
+def test_install_command_survives_shell_parsing_with_spaces_and_hangul(tmp_path):
+    folder = tmp_path / "내 폴더's"
+    words = shlex.split(config.install_command(folder))
+    assert words[0] == f"PRESS_DISPUTE_DATA_DIR={folder}" and words[2:] == [sys.executable, "-m", "press_review", "install-bundle"]
+
+
+def test_unreadable_pointer_is_a_corpus_error(tmp_path):
+    (tmp_path / cs.CURRENT_POINTER).write_bytes(bytes([255, 254, 0]))
+    with pytest.raises(corpus_mod.CorpusError):
+        cs.open_current(tmp_path)
+
+
+@pytest.mark.parametrize("method", ["is_file", "iterdir"])
+def test_folder_without_read_permission_falls_back_with_install_command(tmp_path, monkeypatch, method):
+    data = tmp_path / "data"
+    (data / "index").mkdir(parents=True)
+
+    def denied(self, *a, **k):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setenv("PRESS_DISPUTE_DATA_DIR", str(data))
+    with monkeypatch.context() as m:
+        m.setattr(Path, method, denied)
+        with pytest.raises(corpus_mod.CorpusError):
+            cs.open_current(data / "index")
+        c = corpus_mod.load_default()
+    w = " ".join(c.status()["warnings"])
+    assert c.is_fixture and "열 수 없어" in w and config.install_command(data) in w
 
 
 def test_fallback_warning_points_to_default_location_index(tmp_path, monkeypatch):

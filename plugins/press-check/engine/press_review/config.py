@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import shlex
+import sys
 from pathlib import Path
 
 SCHEMA_VERSION = "0.1"
@@ -11,15 +13,15 @@ DEFAULT_TTL_SECONDS = 1800  # 세션 메모리 보관 30분(D4)
 REASON_MAX_CHARS = 100
 MAX_STORE_ITEMS = 16        # 서버 메모리에 두는 원고·보고서 합계 상한(F2). 넘으면 가장 오래된 것부터 제거
 
-# 번들 색인(판례·헌재·법고을 판결, 구조화 완료본) 릴리스 위치. 자리표시자이며 실제 URL 은 미정이다(docs/DECISIONS.md UDEC-25·26).
-# 이 값이 자리표시자인 동안 ``install-bundle`` 은 내려받지 않고 중단한다. 확정되면 https URL 로 바꾼다(끝에 '/' 포함).
-BUNDLE_RELEASE_BASE_URL = "https://release-url-undecided.invalid/press-check-bundle/latest/"
+# 번들 색인(판례·헌재·법고을 판결·선거심의 결과) 릴리스 위치(UDEC-34). 아래 고정값과 짝이 맞아야 하므로 태그를 고정한 주소만 쓴다(releases/latest 는 다음 릴리스에서 어긋난다). 끝에 '/' 포함.
+# 호스트가 .invalid 이면 자리표시자로 보고 ``install-bundle`` 이 내려받지 않고 중단한다.
+BUNDLE_RELEASE_BASE_URL = "https://github.com/JINKOO1991/press-check/releases/download/bundle-20261223/"
 BUNDLE_INFO_NAME = "bundle-info.json"
 # 번들 기대값 고정(UDEC-34). 릴리스에서 받은 bundle-info.json 의 해시는 전송 손상만 막고 릴리스 교체는 못 막으므로, 최종 번들 파일의 sha256·크기·파일 이름을
 # 이 코드에 고정한다. 세 값은 모두 None(고정 전: --sha256 을 직접 주어야 설치) 이거나 모두 설정이어야 하고, 일부만 설정이면 install-bundle 이 설정 오류로 중단한다.
-BUNDLE_PIN_SHA256: str | None = None      # 최종 번들 파일의 sha256(소문자 hex 64자리)
-BUNDLE_PIN_SIZE: int | None = None        # 최종 번들 파일의 바이트 수
-BUNDLE_PIN_FILENAME: str | None = None    # corpus-idx-<16자리 hex>.sqlite
+BUNDLE_PIN_SHA256: str | None = "20d7c69b03760148ad965edb6650863df2a0c9b0e4dbb904a3df3d0113ea76b3"
+BUNDLE_PIN_SIZE: int | None = 56197120
+BUNDLE_PIN_FILENAME: str | None = "corpus-idx-23cad5fc0ca15faa.sqlite"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 SCHEMAS_DIR = PACKAGE_DIR / "schemas"
@@ -52,6 +54,12 @@ def data_dir() -> Path:
     if v and _own_plugin_data(v):
         return Path(v).expanduser()
     return default_data_dir()
+
+
+def install_command(folder) -> str:
+    """이 데이터 폴더에 번들 색인을 설치하는 한 줄 명령. 터미널에는 CLAUDE_PLUGIN_DATA 가 없어 기본 폴더에 설치되므로, 서버가 보는 폴더를 명령에 적어 준다."""
+    q = shlex.quote
+    return f"PRESS_DISPUTE_DATA_DIR={q(str(folder))} PYTHONPATH={q(str(PACKAGE_DIR.parent))} {q(sys.executable or 'python3')} -m press_review install-bundle"
 
 
 def allow_synthetic() -> bool:

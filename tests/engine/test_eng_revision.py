@@ -7,7 +7,7 @@ import pytest
 
 from conftest import make_article
 from press_review import corpus as corpus_mod
-from press_review import hashing, logsafe, mcp_server, review
+from press_review import edit_checks, hashing, logsafe, mcp_server, review
 from press_review.mcp_server import Server
 from press_review.store import EphemeralStore
 
@@ -82,6 +82,60 @@ def revise(r):
 
 
 F_OK = lambda: fnd("F-1", 3, "title", "횡령 의혹", "횡령 혐의")
+
+
+def test_applied_edit_with_open_verification_is_noted():
+    f = F_OK()
+    f["suggested_edit"]["required_verification"] = ["수사 단계 확인"]
+    assert any("1건은 발행 전에 확인" in n for n in Env([f]).build()["notes"])
+    assert not any("발행 전에 확인" in n for n in Env([F_OK()]).build()["notes"])
+
+
+def test_verification_of_edit_hidden_from_table_is_returned_with_the_edit():
+    blocks = [("title", "title", "시 행사 소식"), *((f"p{i}", "body", f"시민 {w} 모였다.") for i, w in enumerate("가나다라마바"))]
+    fs = [fnd(f"F-{i}", 2, f"p{i}", "모였다", "참석했다", arts=blocks) for i in range(6)]
+    fs[5]["suggested_edit"]["required_verification"] = ["참석 인원 확인"]
+    r = Env(fs, blocks).build()
+    assert {a["finding_id"]: a["required_verification"] for a in r["applied"]} == {**{f"F-{i}": [] for i in range(5)}, "F-5": ["참석 인원 확인"]}
+
+
+@pytest.mark.parametrize("text,quote,rep,code", [
+    ("시장은 혐의를 인정했다.", "인정", "부인", "STANCE_CHANGED"),
+    ("피해액은 1억 원으로 추산됐다.", "원으로", "달러로", "NUMBER_CHANGED"),
+])
+def test_edit_that_changes_meaning_only_with_the_text_left_after_it_is_dropped(text, quote, rep, code):
+    blocks = [("title", "title", "시장 의혹"), ("p1", "body", text)]
+    r = Env([fnd("F-1", 3, "p1", quote, rep, arts=blocks)], blocks).build()
+    assert r["applied"] == [] and r["skipped"][0]["reason_code"] == code
+
+
+def test_invalid_unicode_and_null_id_are_reported_per_finding():
+    store = review.new_store()
+    h = review.prepare_article(store, article=make_article(BLOCKS))["article_handle"]
+    bad = chr(0xD800)
+
+    def errors(expl=None, **over):
+        r = review.submit_report(store, corpus_mod.FixtureCorpus(), article_handle=h, findings=[{**F_OK(), **over}], explanations=expl, now=NOW)
+        return " ".join(r.get("errors", []))
+
+    assert "lone surrogate" in errors(finding_id="F" + bad)
+    assert "lone surrogate" in errors(evidence=[{"source_id": "s", "passage_id": "p" + bad}])
+    assert "lone surrogate" in errors(expl={"F-1": {"support": bad}})
+    assert "finding_id: must be a non-empty string" in errors(finding_id=None)
+    assert errors() == ""
+
+
+def test_unpaired_title_quote_does_not_block_body_edit():
+    blocks = [("title", "title", '"못 참겠다 시민 분노'), ("p1", "body", '시장이 예산을 횡령했다. 그는 "아니다"고 했다.')]
+    r = Env([fnd("F-1", 3, "p1", "횡령했다", "횡령한 의혹을 받는다", arts=blocks)], blocks).build()
+    assert ids(r["applied"]) == ["F-1"]
+
+
+def test_title_only_text_gets_plain_guidance():
+    r = review.prepare_article(review.new_store(), text="시장 예산 횡령")
+    assert r["ok"] is False and "본문이 없습니다" in r["errors"][0]
+
+
 # --- 정상 ---------------------------------------------------------------
 
 
@@ -335,7 +389,7 @@ def test_writes_nothing_to_disk(tmp_path, monkeypatch):
 
 
 def test_multi_edit_same_block_coordinates_restore_original():
-    env = Env([fnd("F-1", 3, "p1", "빼돌린 것으로 보고 있다고", "빼돌렸다는 취지로"), fnd("F-2", 2, "p1", "김씨는 혐의를 모두 인정했다고 한다", "김씨는 혐의를 인정했다")])
+    env = Env([fnd("F-1", 3, "p1", "빼돌린 것으로 보고 있다고", "빼돌렸다는 취지로"), fnd("F-2", 2, "p1", "김씨는 혐의를 모두", "김씨는 혐의를")])
     r = env.build()
     edits = [e for a in r["applied"] for e in a["edits"]]
     assert len(edits) == 2 and edits[0]["revised_start"] != edits[0]["start"] or edits[1]["revised_start"] != edits[1]["start"]
@@ -423,30 +477,22 @@ B_NUM = [("title", "title", "사업비 보고"), ("p1", "body", "사업비는 1�
 B_Q = [("title", "title", "조사 경과"), ("p1", "body", "조사는 계속된다고 했다."), ("p2", "body", "관계자가 설명했다고 한다.")]
 
 
-def test_assembled_new_number_across_edit_boundary_is_dropped():
-    env = Env([fnd("F-1", 3, "p1", "억여", "2억", arts=B_NUM)], blocks=B_NUM)
-    r = env.build()
-    assert r["applied"] == [] and r["skipped"][0]["reason_code"] == "NEW_NUMBER_ASSEMBLED"
-    assert next(b["text"] for b in r["revised_blocks"] if b["block_id"] == "p1") == B_NUM[1][2]
-    assert "12" not in json.dumps(r["skipped"])
-
-
 def test_assembled_new_direct_quote_is_dropped():
     env = Env([fnd("F-1", 3, "p1", "조사는 계속된다", "“조사는 계속된다”", arts=B_Q)], blocks=B_Q)
     r = env.build()
-    assert r["applied"] == [] and r["skipped"][0]["reason_code"] == "NEW_QUOTE_ASSEMBLED"
+    assert r["applied"] == [] and r["skipped"][0]["reason_code"] == "QUOTE_CHANGED"
 
 
 def test_quote_marks_split_across_findings_are_dropped():
     env = Env([fnd("F-1", 3, "p1", "조사는", "“조사는", arts=B_Q), fnd("F-2", 3, "p2", "설명했다고", "설명했다고”", arts=B_Q)], blocks=B_Q)
     r = env.build()
     assert r["applied"] == []
-    assert {s["reason_code"] for s in r["skipped"]} == {"UNPAIRED_QUOTE_ASSEMBLED"}
+    assert {s["reason_code"] for s in r["skipped"]} == {"QUOTE_CHANGED"}
     assert all(b["text"] == t for b, (_, _, t) in zip(r["revised_blocks"], B_Q))
 
 
 def test_assembled_check_still_allows_normal_edits_in_different_blocks():
-    env = Env([fnd("F-1", 3, "p1", "별도 예산은 2억원이다", "별도 예산은 2억원이다만", arts=B_NUM), fnd("F-2", 2, "p2", "일정을 설명했다", "일정을 밝혔다", arts=B_NUM)], blocks=B_NUM)
+    env = Env([fnd("F-1", 3, "p1", "사업비는", "총사업비는", arts=B_NUM), fnd("F-2", 2, "p2", "일정을 설명했다", "일정을 밝혔다", arts=B_NUM)], blocks=B_NUM)
     r = env.build()
     assert ids(r["applied"]) == ["F-1", "F-2"] and r["skipped"] == []
 
@@ -490,7 +536,7 @@ B_UNIT = [("title", "title", "설문 결과"), ("p1", "body", "응답자는 2명
 def test_quote_moved_inside_one_finding_is_dropped():
     env = Env([fnd("F-1", 3, "p2", "조사는 계속된다", "“조사는 계속된다”", related=[("p1", "“조사는 계속된다”", "조사는 계속된다")], arts=B_MOVE)], blocks=B_MOVE)
     r = env.build()
-    assert r["applied"] == [] and r["skipped"][0]["reason_code"] == "NEW_QUOTE_IN_EDIT"
+    assert r["applied"] == [] and r["skipped"][0]["reason_code"] == "QUOTE_CHANGED"
 
 
 def test_edit_keeping_its_own_quote_is_allowed():
@@ -508,7 +554,25 @@ def test_existing_numbers_with_dots_commas_percent_do_not_block_edit(quote, rep)
 def test_assembled_new_number_unit_pair_is_dropped():
     env = Env([fnd("F-1", 3, "p1", "명으로", "%로", arts=B_UNIT)], blocks=B_UNIT)
     r = env.build()
-    assert r["applied"] == [] and r["skipped"][0]["reason_code"] == "NEW_NUMBER_UNIT_ASSEMBLED"
+    assert r["applied"] == [] and r["skipped"][0]["reason_code"] == "NUMBER_CHANGED"
+
+
+@pytest.mark.parametrize("quote,rep,code", [("억여", "2억", "NUMBER_CHANGED"), ("억여 원", "억여 달러", "NUMBER_CHANGED"), ("별도", "“별도", "QUOTE_CHANGED"),
+                                            ("별도 예산은", "별도 예산은 해명", "STANCE_CHANGED")])
+def test_assembled_text_is_checked_even_if_the_single_edit_check_misses_it(monkeypatch, quote, rep, code):
+    monkeypatch.setattr(edit_checks, "check_replacement", lambda *a, **k: [])
+    r = Env([fnd("F-1", 3, "p1", quote, rep, arts=B_NUM)], blocks=B_NUM).build()
+    assert r["applied"] == [] and r["skipped"][0]["reason_code"] == code and r["revised_blocks"][1]["text"] == B_NUM[1][2]
+    assert rep not in json.dumps(r["skipped"], ensure_ascii=False)
+
+
+def test_source_identity_sentence_is_removed_from_the_revision():
+    text = "감사는 제보로 시작됐다. 제보자는 시설팀 40대 여성으로, 지난해 사무국장을 지냈다. 시는 3억 원을 돌려받는다."
+    blocks = [("title", "title", "시 감사 결과"), ("p1", "body", text)]
+    q = text[:text.index(" 시는")]
+    env = Env([fnd("F-1", 3, "p1", q, "감사는 제보로 시작됐다.", arts=blocks), fnd("F-2", 2, "p1", "돌려받는다", "환수한다", arts=blocks)], blocks)
+    r = env.build()
+    assert r["revised_blocks"][1]["text"] == "감사는 제보로 시작됐다. 시는 3억 원을 환수한다."
 
 
 def test_many_revisions_use_one_masking_slot(monkeypatch):
@@ -542,7 +606,7 @@ def test_assembled_negation_created_by_adjacent_edits_is_dropped():
     env = Env([fnd("F-1", 2, "p1", "갑", "아", arts=B_NEG), fnd("F-2", 2, "p1", "을", "니다", arts=B_NEG)], blocks=B_NEG)
     r = env.build()
     assert ids(r["applied"]) == ["F-1"]                                   # 앞선 F-1 이 먼저 수락되고 F-2 가 탈락한다
-    assert [(s["finding_id"], s["reason_code"]) for s in r["skipped"]] == [("F-2", "NEGATION_ASSEMBLED")]
+    assert [(s["finding_id"], s["reason_code"]) for s in r["skipped"]] == [("F-2", "NEGATION_CHANGED")]
     rb = {b["block_id"]: b["text"] for b in r["revised_blocks"]}
     assert "아니다" not in rb["p1"]
     for bid, _, t in B_NEG:
@@ -553,7 +617,7 @@ def test_assembled_proper_noun_created_by_adjacent_edits_is_dropped():
     env = Env([fnd("F-1", 2, "p1", "갑", "김", arts=B_NAME), fnd("F-2", 2, "p1", "을", "씨", arts=B_NAME)], blocks=B_NAME)
     r = env.build()
     assert ids(r["applied"]) == ["F-1"]
-    assert [(s["finding_id"], s["reason_code"]) for s in r["skipped"]] == [("F-2", "NEW_PROPER_NOUN_ASSEMBLED")]
+    assert [(s["finding_id"], s["reason_code"]) for s in r["skipped"]] == [("F-2", "NEW_PROPER_NOUN")]
     assert "김씨" not in next(b["text"] for b in r["revised_blocks"] if b["block_id"] == "p1")
 
 

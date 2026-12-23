@@ -11,10 +11,9 @@
 from __future__ import annotations
 
 import copy
-from collections import Counter
 from typing import Any
 
-from . import edit_checks, hashing, logsafe, render
+from . import edit_checks, edit_checks_context, hashing, logsafe, render
 
 REV_SUFFIX = "~rev"        # 변경본 마스킹 색인 키: 원고 handle + 접미사(원고당 1개). 원고가 만료되면 함께 지운다(review._forget_expired).
 MIN_STARS = 2
@@ -60,59 +59,24 @@ def _overlaps(taken: dict[str, list[tuple[int, int]]], bid: str, s: int, e: int)
     return any(s < te and ts < e for ts, te in taken.get(bid, ()))
 
 
-def _direct_inners(text: str) -> list[str]:
-    return [text[a + 1:z - 1] for a, z, kind in edit_checks.scan_quotes(text) if kind == "direct"]
-
-
 def _assembled_violation(article: dict, texts: dict[str, str], trial: dict[str, list[dict]]) -> str | None:
-    """잠정 수락 집합을 조립한 결과를 원본 전체 기사와 대조한다. 위반 코드 또는 None.
-
-    숫자: 조립된 블록의 숫자 토큰이 원본 전체에 있어야 한다. 인용: 직접 인용 안쪽 문자열 다중집합이 원본의 부분집합이어야 한다.
-    짝: 원본 블록에 없던 짝 없는 직접 인용 부호가 새로 생기면 안 된다.
-    """
-    asm = dict(texts)
-    for bid, items in trial.items():
+    """잠정 수락 집합을 조립한 문단을 원본 문단과 다시 견준다(이웃한 수정이 합쳐져 숫자·인용·부정어·이름이 달라지는 경우). 위반 코드 또는 None."""
+    def apply(bid: str, items: list[dict]) -> str:
         out, pos = [], 0
         for e in sorted(items, key=lambda e: e["start"]):
             out += [texts[bid][pos:e["start"]], e["replacement"]]
             pos = e["end"]
-        out.append(texts[bid][pos:])
-        asm[bid] = "".join(out)
-    # 같은 토크나이저로 원본 전체의 토큰 집합을 만들어 부분집합을 본다(num_in 의 경계 판정은 2026.10.17 같은 원문 토큰을 못 찾는다).
-    # 한계: 한글 수량(여러 명 -> 두 명)과 작은따옴표 강조는 보지 않는다.
-    orig_full = edit_checks._nocomma("\n".join(texts.values()))
-    orig_tokens, orig_pairs = set(edit_checks._NUM.findall(orig_full)), edit_checks._num_unit_pairs(orig_full)
-    for bid in trial:
-        if set(edit_checks._NUM.findall(edit_checks._nocomma(asm[bid]))) - orig_tokens:
-            return "NEW_NUMBER_ASSEMBLED"
-    for bid in trial:
-        if edit_checks._num_unit_pairs(asm[bid]) - orig_pairs:
-            return "NEW_NUMBER_UNIT_ASSEMBLED"
+        return "".join([*out, texts[bid][pos:]])
 
-    def inner_counts(tx: dict[str, str]) -> Counter:
-        resets, pos, prev, parts = set(), 0, None, []
-        for b in article["blocks"]:
-            if prev is not None and b.get("section") != prev:
-                resets.add(pos)
-            prev = b.get("section")
-            parts.append(tx[b["block_id"]])
-            pos += len(tx[b["block_id"]]) + 1
-        full = "\n".join(parts)
-        return Counter(full[a + 1:z - 1] for a, z, kind in edit_checks.scan_quotes(full, resets) if kind == "direct")
-
-    if inner_counts(asm) - inner_counts(texts):
-        return "NEW_QUOTE_ASSEMBLED"
-    for bid in trial:
-        if edit_checks.has_unpaired_direct_mark(asm[bid]) and not edit_checks.has_unpaired_direct_mark(texts[bid]):
-            return "UNPAIRED_QUOTE_ASSEMBLED"
-    full = "\n".join(texts.values())
-    for bid in trial:
-        if edit_checks.count_negations(asm[bid]) != edit_checks.count_negations(texts[bid]):
-            return "NEGATION_ASSEMBLED"
-    for bid in trial:
-        if any(c not in full for c in edit_checks.proper_noun_candidates(asm[bid])):
-            return "NEW_PROPER_NOUN_ASSEMBLED"
-    return None
+    # 신원 문장을 지운 수정은 그 문장의 숫자가 사라지는 것이 정상이므로, 숫자는 지운 뒤의 문단과 견준다
+    asm = {bid: apply(bid, items) for bid, items in trial.items()}
+    for bid, items in trial.items():
+        base = apply(bid, [e for e in items if edit_checks.drops_source_sentence(texts[bid], apply(bid, [e]))])
+        changed = edit_checks.literal_changes(texts[bid], asm[bid], base)
+        if changed:
+            return changed[0]
+    dropped = {bid: apply(bid, [e for e in items if edit_checks_context.drops_sentences(e["quote"], e["replacement"], texts[bid], e["start"])]) for bid, items in trial.items()}
+    return edit_checks_context.assembled_change(article, texts, asm, dropped)
 
 
 def build_revision(store: Any, *, report_id: str, article_sha256: str, finding_ids: list[str] | None = None) -> dict:
@@ -197,10 +161,7 @@ def build_revision(store: Any, *, report_id: str, article_sha256: str, finding_i
         trial = {bid: [x for _, es in accepted for x in es if x["block_id"] == bid] + [e for e in edits if e["block_id"] == bid] for bid in local}
         bad_asm = _assembled_violation(article, texts, trial)
         if bad_asm:
-            skip(fid, bad_asm, "수정을 조립한 결과가 원본 기사에 없던 숫자·직접 인용·인용 부호를 만듦")
-            continue
-        if any(Counter(_direct_inners(e["replacement"])) - Counter(_direct_inners(e["quote"])) for e in edits):
-            skip(fid, "NEW_QUOTE_IN_EDIT", "수정 대체문에 원래 구간에 없던 직접 인용이 생김")
+            skip(fid, bad_asm, "다른 수정과 합치면 문단의 숫자·인용·입장 표현·부정어·이름이 원문과 달라짐")
             continue
         if any(e["label"] != "span" and sections.get(e["block_id"]) == "body" and (e["quote"] != edits[0]["quote"] or e["replacement"] != edits[0]["replacement"]) for e in edits):
             skip(fid, "RELATED_BODY_EDIT", "본문의 다른 문장을 고치는 연결 수정은 자동 적용하지 않음")
@@ -244,6 +205,7 @@ def build_revision(store: Any, *, report_id: str, article_sha256: str, finding_i
         es = sorted(edits, key=lambda e: (order[e["block_id"]], e["start"]))
         applied.append({
             "finding_id": fid, "priority_stars": findings[fid]["priority_stars"],
+            "required_verification": [v for v in findings[fid]["suggested_edit"].get("required_verification") or [] if isinstance(v, str) and v.strip()],
             "edits": [{"block_id": e["block_id"], "start": e["start"], "end": e["end"], "original": e["quote"],
                        "replacement": e["replacement"], "revised_start": e["revised_start"], "revised_end": e["revised_end"]} for e in es],
         })
@@ -268,10 +230,13 @@ def build_revision(store: Any, *, report_id: str, article_sha256: str, finding_i
     notes = [
         render.NOTICE_LINE,
         "변경본은 서버가 받은 원고 사본(cjson-1)의 블록 재조립본이며 원본 파일의 바이트 패치가 아닙니다. 원본은 바뀌지 않았습니다.",
-        "적용은 서버의 어휘 수준 검사(숫자·인용·부정어·고유명사 후보)를 통과한 수정안에 한합니다. 의미 보존과 법적 안전은 보장하지 않으며 적용 확정은 기자가 합니다.",
+        "적용은 그 문단의 숫자·따옴표 안·입장 표현이 글자 그대로이고 부정어 수와 이름 후보가 같은 수정안에 한합니다. 의미 보존과 법적 안전은 보장하지 않으며 적용 확정은 기자가 합니다.",
     ]
     if unresolved:
         notes.append(f"적용되지 않았고 확인이 필요한 항목이 {unresolved}건 있습니다(proposals 참조).")
+    to_check = sum(1 for a in applied if a["required_verification"])
+    if to_check:
+        notes.append(f"적용한 수정 가운데 {to_check}건은 발행 전에 확인할 내용이 남아 있습니다(applied 의 required_verification).")
     if flow_warnings:
         notes.append(f"흐름 경고 {len(flow_warnings)}건: 기자 확인 필요")
     return {
