@@ -10,6 +10,7 @@
 - 새 파일에 행을 복사하므로 제외한 본문이 빈 페이지·FTS 조각에 남지 않는다. snapshot_id·passage_count·날짜 범위·stats_json 은 담은 행으로 다시 센다.
   ``cases_by_authority_type`` 은 색인에 사건 키가 없어 담은 passage 의 서로 다른 사건번호 수로 센다(사건번호 없는 사건은 빠지는 하한).
 - 출력: ``corpus-<snapshot>.sqlite``, ``corpus-<snapshot>.sqlite.sha256``, ``bundle-info.json``. 번들은 Git 이력 밖의 릴리스 자산으로 올린다(UDEC-26).
+  세 파일은 공개된다. 담지 않은 자료의 건수와 원본 색인 이름은 표준출력의 결과 JSON 에만 낸다.
 """
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ def read_exclusions(path: Path | None) -> list[str]:
     if path is None:
         return []
     ids: list[str] = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
+    for line in Path(path).read_text(encoding="utf-8-sig").splitlines():      # BOM 이 붙은 파일에서 첫 줄 id 가 어긋나지 않게 한다
         s = line.strip()
         if s and not s.startswith("#"):
             ids.append(s)
@@ -56,11 +57,14 @@ def _resolve_source(index: Path) -> Path:
     return index
 
 
-def build_bundle(index: Path, out_dir: Path, *, exclude_docs: list[str] | None = None, now: _dt.datetime | None = None) -> dict:
+def build_bundle(index: Path, out_dir: Path, *, exclude_docs: list[str] | None = None, allow_unmatched: bool = False,
+                 now: _dt.datetime | None = None) -> dict:
     src = _resolve_source(index)
     out_dir = Path(out_dir)
     if (out_dir / cs.CURRENT_POINTER).exists():
         raise BundleBuildError("out dir has a CURRENT pointer (refusing to write into an index folder)")
+    if out_dir.is_dir() and any(out_dir.iterdir()):
+        raise BundleBuildError("out dir is not empty (an earlier bundle could be uploaded by mistake; use a new folder)")
     now = now or _dt.datetime.now(_dt.timezone.utc)
     excluded_ids = list(exclude_docs or [])
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -84,6 +88,9 @@ def build_bundle(index: Path, out_dir: Path, *, exclude_docs: list[str] | None =
         conn.execute("CREATE TEMP TABLE kept(rid INTEGER PRIMARY KEY)")
         conn.execute("INSERT INTO kept SELECT rid FROM src.passages WHERE redistributable=1 AND source_id NOT IN (SELECT source_id FROM excl)")
         matched = {r[0] for r in conn.execute("SELECT DISTINCT p.source_id FROM src.passages p JOIN excl e ON e.source_id=p.source_id")}
+        unmatched = sorted(set(excluded_ids) - matched)
+        if unmatched and not allow_unmatched:      # 빼야 할 문서가 남은 번들이 정상 완료로 끝나지 않게 한다
+            raise BundleBuildError(f"{len(unmatched)} exclusion id(s) match no document in the index: {', '.join(unmatched[:5])}")
         dropped_excluded = conn.execute(
             "SELECT COUNT(*) FROM src.passages p JOIN excl e ON e.source_id=p.source_id WHERE p.redistributable=1").fetchone()[0]
         conn.execute("INSERT INTO main.passages SELECT * FROM src.passages WHERE rid IN (SELECT rid FROM kept)")
@@ -133,15 +140,14 @@ def build_bundle(index: Path, out_dir: Path, *, exclude_docs: list[str] | None =
                  "by_chunk_kind": dict(sorted(by_kind.items())), "aliases": n_alias, "cases_by_authority_type": cases_by_auth,
                  "date_unknown_passages": undated, "by_source_family": dict(sorted(by_family.items())),
                  "sources": {f: {"documents": len(d), "documents_with_passages": len(d), "passages": by_family[f], "documents_by_status": {},
-                                 "redistribute_raw": "allowed", "redistribute_derivatives": "allowed"} for f, d in sorted(docs.items())},
-                 "excluded": {"not_redistributable": not_redis, "excluded_document": dropped_excluded}}
+                                 "redistribute_raw": "allowed", "redistribute_derivatives": "allowed"} for f, d in sorted(docs.items())}}
         meta = {
             "format": cs.INDEX_FORMAT, "ne_stem_rules": smeta.get("ne_stem_rules", ""), "case_number_rules": smeta.get("case_number_rules", ""),
             "snapshot_id": snapshot, "built_at": now.isoformat(timespec="seconds"), "passage_count": str(n),
             "fts_trigram": "1" if use_fts else "0", "latest_decision_date": max(dates) if dates else "",
             "earliest_decision_date": min(dates) if dates else "", "display_limit_chars": smeta.get("display_limit_chars", str(cs.DISPLAY_QUOTE_MAX_CP)),
             "stats_json": json.dumps(stats, ensure_ascii=False, sort_keys=True),
-            "bundle_format": str(BUNDLE_FORMAT), "bundle_source_snapshot": smeta.get("snapshot_id", ""), "bundle_cases_method": CASES_METHOD,
+            "bundle_format": str(BUNDLE_FORMAT), "bundle_cases_method": CASES_METHOD,
         }
         conn.executemany("INSERT INTO main.meta(key, value) VALUES (?,?)", sorted(meta.items()))
         conn.commit()
@@ -158,13 +164,14 @@ def build_bundle(index: Path, out_dir: Path, *, exclude_docs: list[str] | None =
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     (out_dir / f"{name}.sha256").write_text(f"{digest}  {name}\n", encoding="utf-8")
     info = {"bundle_format": BUNDLE_FORMAT, "index_format": cs.INDEX_FORMAT, "snapshot_id": snapshot, "file": name, "sha256": digest,
-            "size_bytes": target.stat().st_size, "passage_count": n, "built_at": meta["built_at"], "source_snapshot_id": meta["bundle_source_snapshot"],
+            "size_bytes": target.stat().st_size, "passage_count": n, "built_at": meta["built_at"],
             "latest_decision_date": meta["latest_decision_date"] or None, "by_authority_type": stats["by_authority_type"],
-            "by_source_family": stats["by_source_family"], "cases_by_authority_type": cases_by_auth, "cases_count_method": CASES_METHOD,
-            "dropped_not_redistributable": not_redis, "excluded_documents_listed": len(excluded_ids),
-            "excluded_documents_matched": len(matched), "dropped_passages_of_excluded_documents": dropped_excluded}
+            "by_source_family": stats["by_source_family"], "cases_by_authority_type": cases_by_auth, "cases_count_method": CASES_METHOD}
     (out_dir / "bundle-info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return {**info, "path": str(target), "unmatched_exclusions": sorted(set(excluded_ids) - matched)}
+    # 아래 값은 개발자 화면에만 낸다. 공개 파일(색인 meta, bundle-info.json)에는 원본 색인의 내부 집계를 넣지 않는다.
+    return {**info, "path": str(target), "source_snapshot_id": smeta.get("snapshot_id", ""), "dropped_not_redistributable": not_redis,
+            "excluded_documents_listed": len(excluded_ids), "excluded_documents_matched": len(matched),
+            "dropped_passages_of_excluded_documents": dropped_excluded, "unmatched_exclusions": unmatched}
 
 
 def main(argv=None) -> int:
@@ -172,9 +179,10 @@ def main(argv=None) -> int:
     ap.add_argument("--index", required=True, help="색인 파일(corpus-idx-*.sqlite) 또는 색인 폴더(CURRENT 를 읽기만 함)")
     ap.add_argument("--out", required=True, help="출력 폴더(색인 폴더가 아니어야 함)")
     ap.add_argument("--exclude-docs", help="제외할 문서 id 목록 파일(한 줄 하나, # 주석)")
+    ap.add_argument("--allow-unmatched", action="store_true", help="색인에 없는 id 가 제외 목록에 있어도 만든다(기본은 중단)")
     a = ap.parse_args(argv)
     try:
-        res = build_bundle(Path(a.index), Path(a.out), exclude_docs=read_exclusions(Path(a.exclude_docs) if a.exclude_docs else None))
+        res = build_bundle(Path(a.index), Path(a.out), exclude_docs=read_exclusions(Path(a.exclude_docs) if a.exclude_docs else None), allow_unmatched=a.allow_unmatched)
     except (BundleBuildError, OSError, sqlite3.Error) as e:
         sys.stderr.write(f"번들 생성 실패: {e}\n")
         return 1

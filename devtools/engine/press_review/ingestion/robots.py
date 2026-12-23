@@ -3,10 +3,10 @@
 판정 규칙(RFC 9309 기준, 여기서 정한 부분은 명시):
 - 2xx: 파싱. 본문이 HTML이면 규칙을 읽을 수 없으므로 purpose_status=``unparseable`` 로 기록하고 그 호스트는 전부 막는다(fail-closed). 다음 실행에서 다시 받는다.
   주석·지시문의 같은 줄에 'AI 학습/RAG'와 금지 표현이 함께 있으면 ``ai_rag_prohibited`` 로 호스트 전체를 막는다(이 프로젝트가 RAG 코퍼스이므로).
-- 4xx(404·410 포함): 규칙 없음(허용), purpose_status=``no_rules``.
-- 5xx·timeout·연결 실패(재시도 소진): ``unknown`` 이고 그 호스트는 전부 막는다(fail-closed). 다음 실행에서 다시 받는다.
+- 4xx(404·410 포함, 429 제외): 규칙 없음(허용), purpose_status=``no_rules``.
+- 429·5xx·timeout·연결 실패(재시도 소진): ``unknown`` 이고 그 호스트는 전부 막는다(fail-closed). 다음 실행에서 다시 받는다.
 - robots.txt 자체를 받는 요청은 robots 검사를 받지 않는다. 신선도(24시간)는 robots 표의 fetched_at 으로 판단하고 http_cache는 본문 보관에만 쓴다.
-- User-agent 매칭: 우리 UA 제품 토큰(press-check)을 포함하는 그룹이 있으면 그 그룹만, 없으면 ``*`` 그룹. 가장 긴 패턴이 이기고 동률이면 Allow. ``*`` 와 ``$`` 지원.
+- User-agent 매칭: 우리 UA 제품 토큰(press-check)과 이름이 같은 그룹이 있으면 그 그룹만, 없으면 ``*`` 그룹. 가장 긴 패턴이 이기고 동률이면 Allow. ``*`` 와 ``$`` 지원.
 """
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ def parse_robots(text: str, ua_token: str = UA_TOKEN) -> tuple[RobotsRules, bool
             any_rule = True
     if agents:
         groups.append((agents, rules))
-    specific = [g for g in groups if any(a != "*" and a in ua_token.lower() for a in g[0])]
+    specific = [g for g in groups if ua_token.lower() in g[0]]
     chosen = specific or [g for g in groups if "*" in g[0]]
     merged: list[Rule] = []
     for _, rs in chosen:
@@ -122,7 +122,7 @@ class Decision:
 
 def _decide(host: str, status: int, body: bytes, fetched_at: str, from_db: bool = False) -> Decision:
     sha = hashlib.sha256(body).hexdigest() if (200 <= status < 300) else None
-    if status == 0 or status >= 500:
+    if status == 0 or status == 429 or status >= 500:
         return Decision(host, status, sha, "unknown", fetched_at, ALLOW_ALL,
                         "robots.txt unreachable or server error (fail-closed)", from_db)
     if 400 <= status < 500:
@@ -132,7 +132,7 @@ def _decide(host: str, status: int, body: bytes, fetched_at: str, from_db: bool 
     if _looks_html(body):
         return Decision(host, status, sha, "unparseable", fetched_at, ALLOW_ALL,
                         "robots.txt could not be parsed (HTML body, fail-closed)", from_db)
-    text = body.decode("utf-8", "replace")
+    text = body.decode("utf-8-sig", "replace")      # BOM 이 있으면 첫 User-agent 줄을 못 읽는다
     rules, any_rule, ai = parse_robots(text)
     if ai:
         return Decision(host, status, sha, "ai_rag_prohibited", fetched_at, rules,

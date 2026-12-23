@@ -478,6 +478,8 @@ class DeepSeekProvider:
                     outcome = "retry"
                 except ResponseTooLarge:
                     att.status, att.error_class = "response_too_large", "response_too_large"
+                    att.cost_usd, att.tier = est, "peak"      # 응답이 왔으므로 과금됐을 수 있다. 예약액으로 정산한다
+                    att.price_snapshot = self.prices.snapshot(model, "peak")
                     att.latency_ms = int((time.monotonic() - t0) * 1000)
                     attempts.append(att)
                     err = RequestRejected("response too large", error_class="response_too_large")
@@ -494,7 +496,7 @@ class DeepSeekProvider:
                 settled = True
             finally:
                 if not settled:
-                    self.budget.settle(est, 0.0)
+                    self.budget.settle(est, att.cost_usd)
             if outcome == "ok":
                 return CallResult(obj=obj or {}, text=last_text or "", attempts=attempts,
                                   cost_usd=sum(a.cost_usd for a in attempts), model=att.model)

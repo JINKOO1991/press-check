@@ -1,6 +1,7 @@
 """번들: 만들기(devtools/engine/press_review/bundle_build.py)와 설치(plugins/press-check/engine/press_review/bundle_install.py). 합성 색인만 쓴다."""
 import datetime as dt
 import hashlib
+import http.client
 import io
 import json
 import sqlite3
@@ -21,6 +22,15 @@ ALLOWED = {"read": "allowed", "store_raw": "allowed", "create_derivatives": "all
            "redistribute_raw": "allowed", "redistribute_derivatives": "allowed", "fine_tune": "permission_required"}
 BASIS = [{"scope": "합성 시험: 소스 단위 재배포 허락", "review_status": "verified", "url": "https://www.law.go.kr/"}]
 EXCLUDED_DOC = "lawgo_prec:900002"
+SHIPPED = (config.BUNDLE_RELEASE_BASE_URL, config.BUNDLE_PIN_SHA256, config.BUNDLE_PIN_SIZE, config.BUNDLE_PIN_FILENAME)
+
+
+@pytest.fixture(autouse=True)
+def unpinned(monkeypatch):
+    """합성 번들로 시험하므로 출하 고정값을 비운다. 출하값은 test_shipped_release_location_and_pins_are_complete 가 본다."""
+    monkeypatch.setattr(config, "BUNDLE_RELEASE_BASE_URL", "https://undecided.invalid/x/")
+    for k in ("SHA256", "SIZE", "FILENAME"):
+        monkeypatch.setattr(config, "BUNDLE_PIN_" + k, None)
 
 
 @pytest.fixture()
@@ -60,7 +70,7 @@ def test_bundle_keeps_only_redistributable_and_drops_excluded_docs(active, tmp_p
     cur_before, snap_file = (index_dir / "CURRENT").read_bytes(), Path(built["path"])
     src_hash = _sha(snap_file)
     out = tmp_path / "bundle"
-    res = bundle_build.build_bundle(index_dir, out, exclude_docs=[EXCLUDED_DOC, "lawgo_prec:none"], now=NOW)
+    res = bundle_build.build_bundle(index_dir, out, exclude_docs=[EXCLUDED_DOC, "lawgo_prec:none"], allow_unmatched=True, now=NOW)
     # 입력과 CURRENT 는 그대로
     assert (index_dir / "CURRENT").read_bytes() == cur_before and _sha(snap_file) == src_hash
     assert sorted(p.name for p in out.iterdir()) == sorted([res["file"], res["file"] + ".sha256", "bundle-info.json"])
@@ -72,6 +82,10 @@ def test_bundle_keeps_only_redistributable_and_drops_excluded_docs(active, tmp_p
     assert all(r[0] == 1 for r in _rows(b, "SELECT redistributable FROM passages"))
     assert res["excluded_documents_listed"] == 2 and res["excluded_documents_matched"] == 1 and res["unmatched_exclusions"] == ["lawgo_prec:none"]
     assert res["dropped_passages_of_excluded_documents"] == 1 and res["passage_count"] == 3
+    # 공개 파일에는 담지 않은 자료의 건수와 원본 색인 이름이 없다(결과 dict 에만 있다)
+    public = (out / "bundle-info.json").read_text(encoding="utf-8") + json.dumps(_rows(b, "SELECT key, value FROM meta"))
+    assert res["dropped_not_redistributable"] >= 1 and res["source_snapshot_id"] == built["snapshot_id"]
+    assert not any(k in public for k in ("dropped_", "excluded", "not_redistributable", "source_snapshot", built["snapshot_id"]))
     # 보조 표와 FTS 에 지운 rid 가 남지 않는다
     for t in ("passage_risk", "case_numbers", "cites", "bigram_terms"):
         assert _rows(b, f"SELECT COUNT(*) FROM {t} WHERE rid NOT IN (SELECT rid FROM passages)")[0][0] == 0
@@ -109,10 +123,22 @@ def test_bundle_build_refuses_index_folder_and_empty_result(active, tmp_path):
     assert not list((tmp_path / "none").glob("*.tmp")) and not list((tmp_path / "none").glob("corpus-*"))
 
 
+def test_bundle_build_stops_on_unmatched_exclusion_and_used_folder(active, tmp_path):
+    index_dir, _ = active
+    with pytest.raises(bundle_build.BundleBuildError, match="lawgo_prec:none"):          # 빼려던 문서가 남은 채 완료되지 않는다
+        bundle_build.build_bundle(index_dir, tmp_path / "a", exclude_docs=[EXCLUDED_DOC, "lawgo_prec:none"], now=NOW)
+    assert not list((tmp_path / "a").glob("*"))
+    bundle_build.build_bundle(index_dir, tmp_path / "b", now=NOW)
+    with pytest.raises(bundle_build.BundleBuildError, match="not empty"):                # 이전 판이 섞여 올라가지 않게 한다
+        bundle_build.build_bundle(index_dir, tmp_path / "b", exclude_docs=[EXCLUDED_DOC], now=NOW)
+
+
 def test_read_exclusions_skips_comments_and_blanks(tmp_path):
     f = tmp_path / "ex.txt"
     f.write_text("# 실명 검수 결과\n\nlawgo_prec:1\n  lawgo_prec:2  \nlawgo_prec:1\n", encoding="utf-8")
     assert bundle_build.read_exclusions(f) == ["lawgo_prec:1", "lawgo_prec:2"]
+    f.write_text("lawgo_prec:1\n", encoding="utf-8-sig")                                  # BOM 이 첫 id 에 붙지 않는다
+    assert bundle_build.read_exclusions(f) == ["lawgo_prec:1"]
     assert bundle_build.read_exclusions(None) == []
 
 
@@ -191,8 +217,55 @@ def test_install_failures_leave_existing_index_untouched(release, active, tmp_pa
     assert target.exists()
 
 
+def test_reinstall_of_same_bundle_only_sets_current(release, tmp_path):
+    info = json.loads(release[BASE + "bundle-info.json"])
+    kw = {"data_dir": tmp_path / "u", "base_url": BASE, "expected_sha256": info["sha256"]}
+    bundle_install.install_bundle(fetch=_fetcher(release), **kw)
+    cur = tmp_path / "u" / "index" / "CURRENT"
+    cur.unlink()
+    calls: list[str] = []
+    res = bundle_install.install_bundle(fetch=_fetcher(release, calls), **kw)
+    assert res["status"] == "already_installed" and res["snapshot_id"] == info["snapshot_id"]
+    assert cur.read_text().strip() == info["file"] and calls == [BASE + "bundle-info.json"]      # 색인 파일은 다시 받지 않는다
+
+
+def test_reinstall_checks_snapshot_before_pointing_to_the_existing_file(release, tmp_path):
+    info = json.loads(release[BASE + "bundle-info.json"])
+    kw = {"data_dir": tmp_path / "u", "base_url": BASE, "expected_sha256": info["sha256"]}
+    bundle_install.install_bundle(fetch=_fetcher(release), **kw)
+    cur = tmp_path / "u" / "index" / "CURRENT"
+    cur.unlink()
+    with pytest.raises(bundle_install.BundleError, match="snapshot"):
+        bundle_install.install_bundle(fetch=_fetcher(_with_info(release, snapshot_id="idx-0000000000000000")), **kw)
+    assert not cur.exists()
+
+
+@pytest.mark.parametrize("exc", [http.client.IncompleteRead(b""), PermissionError("x")])
+def test_install_reports_stream_and_permission_errors(release, tmp_path, exc):
+    info = json.loads(release[BASE + "bundle-info.json"])
+
+    class Broken(io.BytesIO):
+        def read(self, *a):
+            raise exc
+
+    def fetch(url):
+        return Broken() if url.endswith(".sqlite") else io.BytesIO(release[url])
+    with pytest.raises(bundle_install.BundleError):
+        bundle_install.install_bundle(data_dir=tmp_path / "u", base_url=BASE, expected_sha256=info["sha256"], fetch=fetch)
+    assert not (tmp_path / "u" / "index" / "CURRENT").exists()
+
+
+def test_shipped_release_location_and_pins_are_complete(monkeypatch):
+    url, sha, size, name = SHIPPED
+    assert url.startswith("https://github.com/JINKOO1991/press-check/releases/download/") and url.endswith("/") and "latest" not in url
+    monkeypatch.setattr(config, "BUNDLE_PIN_SHA256", sha)
+    monkeypatch.setattr(config, "BUNDLE_PIN_SIZE", size)
+    monkeypatch.setattr(config, "BUNDLE_PIN_FILENAME", name)
+    assert bundle_install._pin() == (sha, size, name)
+
+
 def test_install_refuses_placeholder_and_non_https(tmp_path):
-    assert bundle_install.placeholder_url(config.BUNDLE_RELEASE_BASE_URL)                 # 지금은 자리표시자
+    assert bundle_install.placeholder_url(config.BUNDLE_RELEASE_BASE_URL)
     calls: list[str] = []
     with pytest.raises(bundle_install.BundleError, match="정해지지 않았다"):
         bundle_install.install_bundle(data_dir=tmp_path / "d", fetch=_fetcher({}, calls))

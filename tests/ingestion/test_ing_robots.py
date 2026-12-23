@@ -29,6 +29,20 @@ def test_parser_specific_group_wins_over_star_and_empty_disallow_means_allow():
     assert not rules2.allowed("/")
 
 
+def test_parser_ignores_blank_and_partial_agent_names():
+    for name in ("", "s", "press"):                                       # 우리 토큰의 일부일 뿐인 이름은 우리 그룹이 아니다
+        rules, _, _ = parse_robots(f"User-agent: *\nDisallow: /\n\nUser-agent: {name}\nDisallow:\n")
+        assert not rules.allowed("/x"), name
+
+
+@pytest.mark.parametrize("status,body", [(200, bytes([239, 187, 191]) + b"User-agent: *\nDisallow: /\n"), (429, b"")])
+def test_bom_robots_and_429_block_collection(make_client, status, body):
+    t = FakeTransport({RB: [(status, body, {})] * 5, IENDC + "/x": (200, b"ok", {})})
+    with pytest.raises(RobotsDisallowed):
+        make_client(t).get(IENDC + "/x")
+    assert IENDC + "/x" not in t.urls()
+
+
 def test_parser_detects_ai_rag_notice_only_with_prohibition():
     naver = ("# BOT ACCESS FOR THE PURPOSES OF AI TRAINING AND RETRIEVAL-AUGMENTED GENERATION (RAG) IS STRICTLY PROHIBITED.\n"
              "User-agent: GPTBot\nDisallow: /\n")

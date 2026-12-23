@@ -192,10 +192,11 @@ def test_401_402_are_fatal_not_retried():
 
 
 def test_oversized_response_is_rejected():
-    prov, fake, _ = make(lambda b, n: ResponseTooLarge("too big"))
+    prov, fake, _ = make(lambda b, n: ResponseTooLarge("too big"), budget=ds.BudgetGuard(1.0))
     with pytest.raises(ds.RequestRejected):
         prov.complete_json("deepseek-v4-flash", MSGS)
     assert fake.n_chat == 1
+    assert prov.budget.spent > 0 and prov.budget.reserved == 0      # 응답이 왔으므로 과금된 것으로 보고 예약액을 지출로 남긴다
 
 
 def test_reasoning_tokens_recorded_when_present():
