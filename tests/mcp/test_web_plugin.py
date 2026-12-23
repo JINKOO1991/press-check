@@ -255,3 +255,8 @@ def test_build_refuses_an_index_other_than_the_pinned_one(tmp_path):
     with pytest.raises(web.BuildError):
         web.build(tmp_path / "x.sqlite", tmp_path / "out.zip")
     assert not (tmp_path / "out.zip").exists()
+
+
+def test_build_refuses_a_zip_inside_the_repo_folder(tmp_path):
+    with pytest.raises(web.BuildError, match="저장소 폴더 안"):
+        web.build(tmp_path / "x.sqlite", tmp_path / "repo/out.zip", tmp_path / "repo")

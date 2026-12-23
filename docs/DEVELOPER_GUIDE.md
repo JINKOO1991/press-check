@@ -54,11 +54,11 @@ PYTHONPATH=plugins/press-check/engine:devtools/engine python3 -m press_review.bu
 python3 devtools/web_plugin/build.py --bundle <홈페이지용 번들 폴더> --out press-check-web.zip --repo <새 폴더>
 ```
 
-- 홈페이지용 번들은 위의 번들에서 선거보도 심의결과(`iendc_review_results`)를 `--exclude-docs`로 뺀 것입니다(UDEC-46). 색인이 `build.py`의 고정값(`PIN`)과 다르면 만들지 않습니다. 새 번들을 내면 `PIN`도 바꿉니다.
+- 홈페이지용 번들은 위의 번들에서 선거보도 심의결과(`iendc_review_results`)를 `--exclude-docs`로 뺀 것입니다(UDEC-46). 색인이 `build.py`의 고정값(`PIN`)과 다르면 만들지 않습니다. 새 번들을 내면 `PIN`도 바꾸고, 만든 묶음에서 `press_check.py corpus_status`를 돌려 `iendc_review_results`가 없는지 봅니다. 시험은 합성 색인을 쓰므로 이것을 잡지 못합니다.
 - 색인은 압축해 4MiB씩 나누어 넣고, 처음 실행할 때 이어 풀어 sha256을 확인합니다. 클로드 공식 목록은 5MiB 이상인 파일이 있으면 검증을 멈춥니다.
 - `--repo`는 zip과 같은 플러그인에 `marketplace.json`을 더해 `press-check-web` 저장소의 내용으로 씁니다. 클로드에서 주소로 추가하거나 공식 목록에 신청할 때 이 저장소를 씁니다. 이 저장소에는 판례 자료가 들어가므로 커밋을 하나만 둡니다. 새 판이나 삭제 요청 때는 새 폴더에 다시 만들어 `git init`부터 하고 강제 푸시로 통째로 바꿉니다. 바꾸기 전 커밋은 GitHub에 얼마간 남을 수 있어, 삭제 요청 때는 GitHub 고객지원에 캐시 삭제도 요청합니다.
 - 스킬 문서는 `plugins/press-check/skills/review/SKILL.md`에서 만듭니다. 바꿔야 할 문장이 원본에서 정확히 한 번 나오지 않으면 멈추므로, 원본을 고친 뒤에는 이 명령이 되는지 확인합니다.
-- 원고와 보고서는 실행 공간의 `/tmp/press-check-<uid>/`에 본인만 읽을 수 있는 권한으로 두고 30분이 지나면 지웁니다. 지우는 시점은 다음 실행입니다. 모델이 만드는 원고·인자 파일도 이 안의 `input/`에 두게 하고, 도구가 성공하면 바로 지웁니다.
+- 원고와 보고서는 실행 공간의 `/tmp/press-check-<uid>/`에 본인만 읽을 수 있는 권한으로 두고 30분이 지나면 지웁니다. 지우는 시점은 다음 실행입니다. 모델이 만드는 원고·인자 파일도 이 안의 `input/`에 두게 하고, 도구가 성공하면 바로 지웁니다. 저장하는 순간에 실행이 끊기면 쓰다 만 파일이 끊긴 때부터 30분을 채운 뒤 지워지므로, 그 안의 앞선 원고는 최대 30분 더 남을 수 있습니다. 다음 판에서 고칩니다.
 - 압축을 푼 색인은 `data/<색인 sha256 앞 16자>/`에 둡니다. 다른 판의 색인이 남아 있어도 열지 않습니다.
 - 클로드는 `.claude-plugin/plugin.json`을, 챗GPT는 `.codex-plugin/plugin.json`을 읽습니다. 둘 다 넣습니다.
 - 초안 작성(`draft`) 스킬과 훅은 들어가지 않습니다.

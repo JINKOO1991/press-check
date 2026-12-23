@@ -170,12 +170,12 @@ Reviews Korean news drafts before publication. It lists expressions that may lea
 """
 
 
-def _index_file(bundle: Path) -> Path:
-    p = bundle / PIN["BUNDLE_PIN_FILENAME"] if bundle.is_dir() else bundle
-    data = p.read_bytes()
+def _index_bytes(bundle: Path) -> bytes:
+    """확인한 바이트를 그대로 돌려준다. 확인한 뒤 파일을 다시 읽지 않는다."""
+    data = (bundle / PIN["BUNDLE_PIN_FILENAME"] if bundle.is_dir() else bundle).read_bytes()
     if len(data) != PIN["BUNDLE_PIN_SIZE"] or hashlib.sha256(data).hexdigest() != PIN["BUNDLE_PIN_SHA256"]:
         raise BuildError("번들 색인이 홈페이지용 고정값(PIN)과 다릅니다")
-    return p
+    return data
 
 
 def web_config(src: str) -> str:
@@ -206,6 +206,8 @@ def write_repo(files: dict[str, bytes], repo: Path) -> None:
 
 
 def build(bundle: Path, out: Path, repo: Path | None = None) -> dict:
+    if repo and repo.resolve() in out.resolve().parents:
+        raise BuildError("zip 을 저장소 폴더 안에 만들 수 없습니다. 공식 목록의 파일 크기 한도를 넘습니다")
     base = f"skills/{SKILL}"
     engine = PLUGIN / "engine" / "press_review"
     manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
@@ -220,7 +222,7 @@ def build(bundle: Path, out: Path, repo: Path | None = None) -> dict:
         f"{base}/reference.md": _once((PLUGIN / "skills/review/reference.md").read_text(encoding="utf-8"), "플러그인의 `engine/", "`scripts/engine/").encode(),
         f"{base}/scripts/press_check.py": (Path(__file__).parent / "press_check.py").read_bytes(),
     }
-    packed = lzma.compress(_index_file(bundle).read_bytes(), preset=9)
+    packed = lzma.compress(_index_bytes(bundle), preset=9)
     for i in range(0, len(packed), PART_BYTES):
         files[f"{base}/scripts/data/{PIN['BUNDLE_PIN_FILENAME']}.xz.{i // PART_BYTES + 1:02d}"] = packed[i:i + PART_BYTES]
     for name in ENGINE_FILES:
