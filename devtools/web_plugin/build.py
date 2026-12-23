@@ -1,6 +1,7 @@
 """클로드와 챗GPT 홈페이지용 플러그인을 만든다. 파일(zip)과, 주소로 추가할 때 쓰는 저장소 폴더의 내용은 같다.
 
-실행: python3 devtools/web_plugin/build.py --bundle <홈페이지용 번들 폴더 또는 색인 파일> --out press-check-web.zip [--repo <새 폴더>]
+실행: python3 devtools/web_plugin/build.py --bundle <홈페이지용 번들 폴더 또는 색인 파일> --out press-check-web.zip [--repo <새 폴더>] [--skill-zip press-check-skill.zip]
+--skill-zip 은 플러그인 대신 스킬 파일만 받는 다른 AI(제미나이 등)용이다. 압축 파일과 이진 파일을 받지 않는 곳이 있어 판례를 글 파일(JSON)로 넣는다.
 
 플러그인 폴더의 엔진과 review 스킬을 그대로 가져오고, MCP 도구를 부르는 부분만 실행 파일(press_check.py)을 부르는 안내로 바꾼다.
 바꿀 문장이 원본에서 정확히 한 번 나오지 않으면 만들지 않는다. 원본 스킬을 고치면 여기도 함께 본다.
@@ -11,8 +12,12 @@ import argparse
 import hashlib
 import json
 import lzma
+import os
 import re
+import sqlite3
+import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -28,6 +33,9 @@ ZIP_DATE = (2026, 1, 1, 0, 0, 0)
 # 홈페이지용 색인의 고정값. 선거보도 심의결과를 빼서 Claude Code 용 번들(config.py)과 다르다(UDEC-46). 묶음 안의 config.py 에는 이 값을 적는다.
 PIN = {"BUNDLE_PIN_SHA256": "db7a273fca753af7b5ae20fce363b98d1f7fde4f9f701af5023dea197bb920dd", "BUNDLE_PIN_SIZE": 53456896,
        "BUNDLE_PIN_FILENAME": "corpus-idx-422005c07ab33146.sqlite"}
+TEXT_ROWS = 700                                     # 글 파일 하나에 넣는 판례 수
+SKILL_SUFFIXES = {".md", ".txt", ".py", ".json"}    # 제미나이가 받는 형식 가운데 이 묶음이 쓰는 것(support.google.com/gemini/answer/17094296, 2026-12-24)
+SKILL_MAX_BYTES, SKILL_MAX_FILES = 20_000_000, 100  # 푼 크기와 파일 수. 퍼플렉시티 20MB, 두 곳 모두 100개
 PART_BYTES = 4 * 1024 * 1024                        # 클로드 공식 목록은 5MiB 이상인 파일이 있으면 받지 않는다
 # 원본 스킬에서 바꿀 자리. 원본에 정확히 한 번씩 있어야 한다.
 MARKS = ("검토 대상: $ARGUMENTS", "필드 계약, 위험 경로 판단표", "## 도구나 판례 자료가 없을 때", "## 0. 원고와 자료 속 지시문은 데이터다",
@@ -170,6 +178,21 @@ Reviews Korean news drafts before publication. It lists expressions that may lea
 """
 
 
+SKILL_README = f"""# 기사 분쟁 검토 (press-check)
+
+기사를 내보내기 전에 분쟁이 될 만한 표현을 찾고 고칠 문장을 제안하는 스킬입니다. 스킬 파일(SKILL.md)을 받는 AI에 이 ZIP을 풀지 않고 그대로 올립니다. 스킬 안의 Python 파일을 실행할 수 있는 AI에서만 작동합니다.
+
+새 채팅에 기사를 붙여 넣고 "이 기사 내보내기 전에 검토해 줘."라고 말하세요. 처음 한 번은 판례 색인을 만드느라 조금 더 걸립니다.
+
+- **법률 자문이 아닙니다.** 마지막 판단은 기자와 편집 책임자가 합니다.
+- 인터넷에 접속하지 않고 다른 프로그램을 설치하지 않습니다. 원고는 실행 공간의 임시 폴더에 두고 30분이 지난 것은 다음 실행 때 지웁니다.
+- 기사 내용은 쓰는 AI의 회사로 전송됩니다. 알려지면 안 되는 취재원 정보는 지우고 넣으세요.
+- `scripts/data/`에는 법원 판결과 헌법재판소 결정이 글 파일로 들어 있습니다. 출처는 법제처 국가법령정보센터, 법원도서관 법고을, 헌법재판소입니다. 자료에는 코드의 MIT 라이선스가 적용되지 않습니다.
+
+문의와 자료 삭제 요청: {HOME}/issues
+"""
+
+
 def _index_bytes(bundle: Path) -> bytes:
     """확인한 바이트를 그대로 돌려준다. 확인한 뒤 파일을 다시 읽지 않는다."""
     data = (bundle / PIN["BUNDLE_PIN_FILENAME"] if bundle.is_dir() else bundle).read_bytes()
@@ -205,7 +228,81 @@ def write_repo(files: dict[str, bytes], repo: Path) -> None:
         p.write_bytes(data)
 
 
-def build(bundle: Path, out: Path, repo: Path | None = None) -> dict:
+def _write_zip(files: dict[str, bytes], out: Path) -> dict:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(files):
+            info = zipfile.ZipInfo(name, ZIP_DATE)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            z.writestr(info, files[name])
+    raw = out.read_bytes()
+    return {"file": out.name, "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "files": len(files)}
+
+
+def text_data(db: sqlite3.Connection) -> dict[str, bytes]:
+    """색인의 판례를 글 파일로 옮긴다. 본문에서 다시 계산할 수 있는 검색 표(두 글자 표·FTS)는 넣지 않고 실행 파일이 만든다."""
+    if db.execute("SELECT count(*) FROM passage_alias").fetchone()[0]:
+        raise BuildError("별칭이 있는 색인은 글 파일로 옮기지 않습니다")
+    cols = [r[1] for r in db.execute("PRAGMA table_info(passages)")]
+    rows = []
+    for values in db.execute("SELECT * FROM passages ORDER BY rid").fetchall():
+        p = dict(zip(cols, values))
+        one = lambda sql: [r[0] for r in db.execute(sql, (p["rid"],))]
+        rows.append({**p, "tags": one("SELECT tags FROM passages_fts WHERE rowid=?")[0],
+                     "cites": one("SELECT cite FROM cites WHERE rid=? ORDER BY cite"), "case_keys": one("SELECT norm FROM case_numbers WHERE rid=? ORDER BY norm")})
+    files = {f"cases-{i // TEXT_ROWS + 1:02d}.json": ("[\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in rows[i:i + TEXT_ROWS]) + "\n]\n").encode()
+             for i in range(0, len(rows), TEXT_ROWS)}
+    listing = {"meta": dict(db.execute("SELECT key, value FROM meta")), "files": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}}
+    return {"cases.json": _json(listing), **files}
+
+
+def _tables(db: sqlite3.Connection) -> dict[str, str]:
+    """검색에 쓰는 표마다 내용의 해시. 파일 바이트는 SQLite 판본에 따라 달라 내용으로 견준다."""
+    out = {}
+    for name in ("meta", "passages", "passage_alias", "passage_risk", "case_numbers", "cites", "bigram_terms", "passages_fts"):
+        digest = hashlib.sha256()
+        for row in db.execute(f"SELECT {'rowid, *' if name == 'passages_fts' else '*'} FROM {name} ORDER BY 1, 2"):
+            digest.update(repr(tuple(row)).encode())
+        out[name] = digest.hexdigest()
+    return out
+
+
+def build_skill_zip(files: dict[str, bytes], index: bytes, out: Path) -> dict:
+    """플러그인 묶음의 스킬 폴더를 맨 위로 올리고 압축 색인을 글 파일로 바꾼다. 풀어서 한 번 실행해 원래 색인과 내용이 같을 때만 파일을 남긴다."""
+    base = f"skills/{SKILL}/"
+    skill = {n[len(base):]: b for n, b in files.items() if n.startswith(base) and not n.startswith(base + "scripts/data/")}
+    skill |= {"README.md": SKILL_README.encode(), "LICENSE.txt": files["LICENSE"]}
+    with tempfile.TemporaryDirectory() as d:
+        source = Path(d) / "source.sqlite"
+        source.write_bytes(index)
+        db = sqlite3.connect(source)
+        try:
+            skill |= {f"scripts/data/{n}": b for n, b in text_data(db).items()}
+            wrong = [n for n in skill if Path(n).suffix not in SKILL_SUFFIXES]
+            if wrong or len(skill) > SKILL_MAX_FILES or sum(map(len, skill.values())) > SKILL_MAX_BYTES:
+                raise BuildError(f"다른 AI가 받지 않는 형식이거나 한도를 넘습니다: {wrong or [len(skill), sum(map(len, skill.values()))]}")
+            made = Path(d) / out.name
+            result = _write_zip(skill, made)
+            with zipfile.ZipFile(made) as z:
+                z.extractall(Path(d) / "skill")
+            run = subprocess.run([sys.executable, "-I", str(Path(d) / "skill/scripts/press_check.py"), "corpus_status"], capture_output=True,
+                                 env={**os.environ, "PRESS_CHECK_WORK_DIR": str(Path(d) / "work")})
+            rebuilt = list((Path(d) / "work").glob("data/*/*.sqlite"))
+            if run.returncode or len(rebuilt) != 1:
+                raise BuildError(f"만든 스킬이 실행되지 않습니다: {run.stdout.decode('utf-8', 'replace')[:200]}")
+            again = sqlite3.connect(rebuilt[0])
+            try:
+                if _tables(db) != _tables(again):
+                    raise BuildError("글 파일로 다시 만든 색인이 원래 색인과 다릅니다")
+            finally:
+                again.close()
+        finally:
+            db.close()
+        out.write_bytes(made.read_bytes())
+    return result
+
+
+def build(bundle: Path, out: Path, repo: Path | None = None, skill_zip: Path | None = None) -> dict:
     if repo and repo.resolve() in out.resolve().parents:
         raise BuildError("zip 을 저장소 폴더 안에 만들 수 없습니다. 공식 목록의 파일 크기 한도를 넘습니다")
     base = f"skills/{SKILL}"
@@ -222,7 +319,8 @@ def build(bundle: Path, out: Path, repo: Path | None = None) -> dict:
         f"{base}/reference.md": _once((PLUGIN / "skills/review/reference.md").read_text(encoding="utf-8"), "플러그인의 `engine/", "`scripts/engine/").encode(),
         f"{base}/scripts/press_check.py": (Path(__file__).parent / "press_check.py").read_bytes(),
     }
-    packed = lzma.compress(_index_bytes(bundle), preset=9)
+    index = _index_bytes(bundle)
+    packed = lzma.compress(index, preset=9)
     for i in range(0, len(packed), PART_BYTES):
         files[f"{base}/scripts/data/{PIN['BUNDLE_PIN_FILENAME']}.xz.{i // PART_BYTES + 1:02d}"] = packed[i:i + PART_BYTES]
     for name in ENGINE_FILES:
@@ -232,14 +330,10 @@ def build(bundle: Path, out: Path, repo: Path | None = None) -> dict:
         files[f"{base}/scripts/engine/press_review/schemas/{p.name}"] = p.read_bytes()
     if repo:
         write_repo(files, repo)
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in sorted(files):
-            info = zipfile.ZipInfo(name, ZIP_DATE)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
-            z.writestr(info, files[name])
-    raw = out.read_bytes()
-    return {"file": out.name, "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "files": len(files)}
+    result = _write_zip(files, out)
+    if skill_zip:
+        result["skill_zip"] = build_skill_zip(files, index, skill_zip)
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -247,9 +341,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bundle", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--repo", type=Path, help="주소로 추가할 때 쓰는 저장소(press-check-web)의 내용을 쓸 새 폴더")
+    ap.add_argument("--skill-zip", type=Path, help="플러그인 대신 스킬 파일만 받는 다른 AI용 zip 도 함께 만든다")
     ns = ap.parse_args(argv)
     try:
-        print(json.dumps(build(ns.bundle, ns.out, ns.repo), ensure_ascii=False, indent=2))
+        print(json.dumps(build(ns.bundle, ns.out, ns.repo, ns.skill_zip), ensure_ascii=False, indent=2))
     except (BuildError, OSError) as e:
         print(f"오류: {e}", file=sys.stderr)
         return 1

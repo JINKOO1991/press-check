@@ -1,4 +1,4 @@
-"""클로드·챗GPT 홈페이지용 묶음(devtools/web_plugin): MCP 서버 없이 스킬 폴더만으로 같은 도구가 이어서 실행된다."""
+"""클로드·챗GPT 홈페이지용 묶음과 다른 AI용 스킬 zip(devtools/web_plugin): MCP 서버 없이 스킬 폴더만으로 같은 도구가 이어서 실행된다."""
 import datetime as dt
 import hashlib
 import importlib.util
@@ -248,6 +248,55 @@ def test_skill_text_keeps_review_steps_and_drops_mcp_names():
     for broken in (src.replace(marker, ""), src + "\n" + marker, src.replace("로도 볼 수 있다", ""), src.replace(table, marker + "\n" + table)):
         with pytest.raises(web.BuildError):
             web.web_skill(broken)
+
+
+@pytest.fixture()
+def skill(package):
+    """같은 색인으로 만든 다른 AI용 스킬 zip 을 푼 폴더. run·submit 을 그대로 쓰도록 플러그인과 같은 자리에 푼다."""
+    base = package.parent
+    index, = (base / "data/index").glob("*.sqlite")
+    web.build(index, base / "again.zip", skill_zip=base / "skill.zip")
+    with zipfile.ZipFile(base / "skill.zip") as z:
+        z.extractall(base / "skill/skills/press-check")
+    return base / "skill"
+
+
+def test_skill_zip_runs_the_same_review_without_compressed_files(skill):
+    root = skill / "skills/press-check"
+    names = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()]
+    assert "SKILL.md" in names and {Path(n).suffix for n in names} <= web.SKILL_SUFFIXES
+    art, report_id = submit(skill)
+    code, out = run(skill, "build_revision", {"report_id": report_id, "article_sha256": art["article_sha256"]})
+    assert code == 0 and "집행 부적정 지적" in out
+
+
+def test_skill_zip_checks_its_text_files_and_its_kept_index(skill):
+    assert run(skill, "corpus_status")[0] == 0
+    kept, = (skill.parent / "work").glob("data/*-text/*.sqlite")
+    good = kept.read_bytes()
+    kept.write_bytes(good[:-1])
+    assert run(skill, "corpus_status")[0] == 0 and kept.read_bytes() == good
+    kept.unlink()
+    cases = skill / "skills/press-check/scripts/data/cases-01.json"
+    cases.write_bytes(cases.read_bytes().replace(b'"text": "', b'"text": "x', 1))
+    code, out = run(skill, "corpus_status")
+    assert code == 2 and "손상" in out and not kept.exists()
+
+
+def test_skill_zip_is_not_made_when_the_text_differs_from_the_index(package, monkeypatch):
+    base = package.parent
+    index, = (base / "data/index").glob("*.sqlite")
+    whole = web.text_data
+
+    def one_case_number_missing(db):
+        db.execute("DELETE FROM case_numbers WHERE norm=(SELECT min(norm) FROM case_numbers)")
+        files = whole(db)
+        db.rollback()
+        return files
+    monkeypatch.setattr(web, "text_data", one_case_number_missing)
+    with pytest.raises(web.BuildError, match="원래 색인과 다릅니다"):
+        web.build(index, base / "again.zip", skill_zip=base / "skill.zip")
+    assert not (base / "skill.zip").exists()
 
 
 def test_build_refuses_an_index_other_than_the_pinned_one(tmp_path):

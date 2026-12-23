@@ -16,6 +16,7 @@ import io
 import json
 import lzma
 import os
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -77,18 +78,65 @@ def clean(work: Path) -> None:
             pass
 
 
-def _is_pinned(p: Path) -> bool:
-    if not p.is_file() or p.stat().st_size != config.BUNDLE_PIN_SIZE:
-        return False
+def _digest(p: Path) -> str:
     digest = hashlib.sha256()
     with p.open("rb") as f:
         while chunk := f.read(1 << 20):
             digest.update(chunk)
-    return digest.hexdigest() == config.BUNDLE_PIN_SHA256
+    return digest.hexdigest()
+
+
+def _is_pinned(p: Path) -> bool:
+    return p.is_file() and p.stat().st_size == config.BUNDLE_PIN_SIZE and _digest(p) == config.BUNDLE_PIN_SHA256
+
+
+def _index_from_text(work: Path, listing: Path) -> Path:
+    """압축 파일을 받지 않는 서비스용 묶음(build.py --skill-zip): 판례 글 파일(JSON)로 검색 색인을 처음 한 번 만든다.
+    색인 파일의 바이트는 SQLite 판본마다 달라서, 글 파일은 목록의 해시와 견주고 만든 색인은 옆에 적어 둔 해시와 견준다."""
+    index = work / "data" / f"{config.BUNDLE_PIN_SHA256[:16]}-text"
+    target, mark = index / config.BUNDLE_PIN_FILENAME, index / "sha256"
+    if target.is_file() and mark.is_file() and mark.read_text() == _digest(target):
+        return target
+    config.private_mkdir(index)
+    fd, tmp = tempfile.mkstemp(dir=sub_dir(work, "tmp"))
+    os.close(fd)
+    c = corpus_sqlite
+    try:
+        info = json.loads(listing.read_text(encoding="utf-8"))
+        fts = c.fts_trigram_available()             # 없으면 두 글자 검색만으로 돈다(corpus_sqlite)
+        with contextlib.closing(sqlite3.connect(tmp)) as db:
+            db.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + c._INDEX_SCHEMA + (c._FTS_SCHEMA if fts else ""))
+            for name, sha in info["files"].items():
+                raw = (listing.parent / name).read_bytes()
+                if hashlib.sha256(raw).hexdigest() != sha:
+                    raise ValueError(name)
+                for p in json.loads(raw):
+                    rid, tags, cites, keys = p["rid"], p.pop("tags"), p.pop("cites"), p.pop("case_keys")
+                    db.execute(f"INSERT INTO passages({','.join(p)}) VALUES ({','.join('?' * len(p))})", tuple(p.values()))
+                    db.executemany("INSERT INTO passage_risk(rid, channel) VALUES (?,?)", [(rid, x) for x in json.loads(p["risk_channels"])])
+                    db.executemany("INSERT INTO case_numbers(norm, rid) VALUES (?,?)", [(x, rid) for x in keys])
+                    db.executemany("INSERT INTO cites(cite, rid) VALUES (?,?)", [(x, rid) for x in cites])
+                    db.executemany("INSERT INTO bigram_terms(gram, rid, n, ne) VALUES (?,?,?,?)",
+                                   [(g, rid, n, ne) for g, (n, ne) in sorted(c.bigram_counts(p["text"] + " " + tags).items())])
+                    if fts:
+                        db.execute("INSERT INTO passages_fts(rowid, text, tags) VALUES (?,?,?)", (rid, c.norm_text(p["text"]), tags))
+            db.executemany("INSERT INTO meta(key, value) VALUES (?,?)", {**info["meta"], "fts_trigram": str(int(fts))}.items())
+            db.commit()
+        mark.unlink(missing_ok=True)
+        os.replace(tmp, target)
+        mark.write_text(_digest(target))
+    except (ValueError, KeyError, FileNotFoundError):
+        raise Stop("판례 자료 파일이 빠졌거나 손상됐습니다. 지우고 다시 추가해 주세요.") from None
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return target
 
 
 def open_corpus(work: Path):
     """묶음에 나누어 든 압축 색인을 처음 한 번 이어 풀고, 코드에 고정한 해시·크기와 같을 때만 연다. 판본마다 폴더가 달라 다른 판본의 색인을 열지 않는다."""
+    if (listing := HERE / "data" / "cases.json").is_file():
+        return corpus_sqlite.SqliteCorpus(_index_from_text(work, listing))
     index = work / "data" / config.BUNDLE_PIN_SHA256[:16]
     target = index / config.BUNDLE_PIN_FILENAME
     if not _is_pinned(target):
