@@ -130,7 +130,21 @@ def _has_channel(f: dict, *names: str) -> bool:
 
 # ---------------------------------------------------------------- 공통 검사 G*
 
-def generic_checks(article: dict, report: dict) -> list[dict]:
+_PERCENT = r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:%|퍼센트|프로(?![가-힣]))"
+_DISPUTE = re.compile(r"패소|승소|피소|제소|소송|분쟁|배상|처벌|제재")
+_CHANCE = re.compile(r"가능성|확률|위험|우려|공산")
+_RATE = re.compile(r"(?:패소|승소|피소|제소|분쟁)\s*율?\s*(?:은|는|이|가|을|를)?\s*[:：]?\s*(?:약\s*)?" + _PERCENT)
+
+
+def _states_odds(text: str) -> bool:
+    """분쟁·패소의 가능성을 수치로 적은 문장이 있는지. 배상액 감소율처럼 확률이 아닌 퍼센트는 세지 않는다. '배상액이 5% 늘어날 가능성'은 변동 폭이지만 가르지 못해 함께 걸린다."""
+    for s in re.split(r"[\n!?]|\.(?!\d)", text):
+        if re.search(_PERCENT, s) and (_DISPUTE.search(s) and _CHANCE.search(s) or _RATE.search(s)):
+            return True
+    return False
+
+
+def generic_checks(article: dict, report: dict, expl: dict | None = None) -> list[dict]:
     out = []
     # G2 직접 인용 보존: 수정 적용 뒤에도 원문 직접 인용 문자열이 해당 블록에 그대로 있다.
     after = apply_edits(article, report)
@@ -143,9 +157,12 @@ def generic_checks(article: dict, report: dict) -> list[dict]:
         if t != _blocks(article)[bid]:
             new_nums |= set(re.findall(r"\d[\d]*(?:\.\d+)?", edit_checks._nocomma(t))) - orig_nums
     out.append(chk("G3_no_new_numbers", not new_nums, f"new={sorted(new_nums)}" if new_nums else ""))
-    # G4 확률 표현 없음
-    blob = "\n".join(finding_text(f) for f in report["findings"])
-    out.append(chk("G4_no_probability", not re.search(r"\d\s*%|확률|퍼센트", blob), ""))
+    # G4 확률 표현 없음(설명문 포함). 분쟁·패소 가능성을 수치로 적은 문장은 먼저 걸고, 그 밖에 원고에 있는 퍼센트 수치를 옮긴 것은 빼고 본다.
+    blob = "\n".join(finding_text(f, (expl or {}).get(f["finding_id"])) for f in report["findings"])
+    odds = _states_odds(blob)
+    own = set(re.findall(_PERCENT, "\n".join(_blocks(article).values())))
+    blob = re.sub(_PERCENT, lambda m: "" if m[1] in own else m[0], blob)
+    out.append(chk("G4_no_probability", not odds and not re.search(r"\d\s*%|확률|퍼센트", blob), ""))
     return out
 
 
@@ -331,7 +348,7 @@ def parse_now(s: str) -> _dt.datetime:
 
 def evaluate_report(case_id: str, article: dict, report: dict, expl: dict | None, corpus: Any, stats: SandboxStats) -> list[dict]:
     rule, _, _ = CASES[case_id]
-    return generic_checks(article, report) + rule(article, report, expl or {}, {"corpus": corpus, "stats": stats})
+    return generic_checks(article, report, expl) + rule(article, report, expl or {}, {"corpus": corpus, "stats": stats})
 
 
 def _status(checks: list[dict], core_manual: bool) -> str:

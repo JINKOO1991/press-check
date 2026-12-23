@@ -24,11 +24,6 @@
           "passage_id": "lawgo_prec:241789:2022다251650#c1",
           "source_id": "lawgo_prec:241789",
           "role": "counter_support"
-        },
-        {
-          "passage_id": "pac_cases:1212#8585:2025대구조정55/56#c1",
-          "source_id": "pac_cases:1212",
-          "role": "difference_case"
         }
       ],
       "synthetic": true,
@@ -73,8 +68,8 @@
       },
       "evidence_links": [
         {
-          "passage_id": "pac_cases:1212#8585:2025서울조정944/945#c1",
-          "source_id": "pac_cases:1212",
+          "passage_id": "lawgo_prec:229731:99다63138#c1",
+          "source_id": "lawgo_prec:229731",
           "role": "contrast_case"
         }
       ],
@@ -101,8 +96,8 @@
       },
       "evidence_links": [
         {
-          "passage_id": "pac_cases:1212#8585:2025서울조정1362‧1363‧1364#c1",
-          "source_id": "pac_cases:1212",
+          "passage_id": "lawgo_prec:127046:2004다50747#c1",
+          "source_id": "lawgo_prec:127046",
           "role": "contrast_case"
         }
       ],

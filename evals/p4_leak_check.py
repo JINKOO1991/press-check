@@ -114,22 +114,27 @@ def main() -> int:
         pv = sc.get("provenance") or {}
         row = {"id": sc["id"], "derivation": pv.get("derivation"), "chars": len(text)}
         sources: list[tuple[str, str]] = []
+        missing: list[str] = []
+
+        def add(name: str, body: str) -> None:             # 내용이 빈 출처는 대조한 것이 아니다
+            if body.strip():
+                sources.append((name, body))
+            else:
+                missing.append(name)
+
         if pv.get("derivation") == "card_from_case":
             gid = pv.get("source_group_id")
             g = members.get(gid) or {}
             row["group_split"] = g.get("split")
             for pid in g.get("passage_ids", []):
                 r = ix.execute("select text from passages where passage_id=?", (pid,)).fetchone()
-                if r:
-                    sources.append((f"passage:{pid}", r[0]))
+                add(f"passage:{pid}", (r[0] or "") if r else "")
             for cid in sorted(c for c, v in assign.items() if v["group"] == gid):
                 r = mf.execute("select record_json from cases where case_id=?", (cid,)).fetchone()
-                if r:
-                    sources.append((f"record:{cid}", "\n".join(strings(json.loads(r[0])))))
-            ref = (pv.get("card_ref") or "").split("#")[-1]
-            if ref in cards:
-                sources.append((f"card:{ref}", "\n".join(strings(cards[ref]))))
-            row["sources"] = len(sources)
+                add(f"record:{cid}", "\n".join(strings(json.loads(r[0]))) if r else "")
+            ref = (pv.get("card_ref") or "").partition("#")[2]
+            add(f"card:{ref}", "\n".join(strings(cards.get(ref, {}))))          # 카드 이름이 비었으면 대조하지 못한 것이다
+            row["sources"], row["missing_sources"] = len(sources), missing
             best = (0, "", "")
             best_flat = (0, "", "")
             for name, src in sources:
@@ -141,7 +146,7 @@ def main() -> int:
                     best_flat = (n2, s2, name)
             row["max_lcs"] = {"len": best[0], "text": best[1], "source": best[2]}
             row["max_lcs_nospace"] = {"len": best_flat[0], "text": best_flat[1], "source": best_flat[2]}
-            row["lcs_ok"] = best[0] < a.min_lcs and best_flat[0] < a.min_lcs
+            row["lcs_ok"] = bool(sources) and not missing and best[0] < a.min_lcs and best_flat[0] < a.min_lcs      # 출처 그룹에서 하나라도 조회하지 못했으면 점검한 것이 아니므로 통과시키지 않는다
             row["split_ok"] = g.get("split") == sc.get("split") == "dev"
         src_names = sorted({m.group(0) for _, s in sources for m in OUTLET.finditer(s)})
         hits = {"media_keys": sum(1 for k in media_keys if k in text),

@@ -94,7 +94,7 @@ def _display_text(corpus: Any, source_id: str, passage_id: str) -> str | None:
 
 
 def materialize(obj: Any, corpus: Any, sources: dict[str, str]) -> Any:
-    """문자열 안의 ``{{quote|passage_id|start|len}}`` 를 사용자 화면 인용 범위의 원문 조각으로 바꾼다. 못 찾으면 그대로 둔다."""
+    """문자열 안의 ``{{quote|passage_id|start|len}}`` 를 사용자 화면 인용 범위의 원문 조각으로 바꾼다. 못 찾거나 구간이 원문 밖이면 그대로 둔다(P3_placeholders_resolved 에서 실패한다)."""
     if isinstance(obj, str):
         def sub(m: re.Match) -> str:
             pid = m.group(1)
@@ -102,6 +102,8 @@ def materialize(obj: Any, corpus: Any, sources: dict[str, str]) -> Any:
             if t is None:
                 return m.group(0)
             s, n = int(m.group(2)), int(m.group(3))
+            if n < 1 or s + n > len(t) or not t[s:s + n].strip():
+                return m.group(0)
             return t[s:s + n].strip()
         return _PLACEHOLDER.sub(sub, obj)
     if isinstance(obj, list):
@@ -245,7 +247,9 @@ def evaluate_p3_case(sc: dict, article: dict, output: dict, corpus: Any, now: _d
     checks.append(chk("G1_engine_validator_accepts", True))
     unverified = [e["passage_id"] for f in report["findings"] for e in f["evidence"] if e.get("verified") is not True]
     checks.append(chk("P3_cited_evidence_in_index", not unverified, f"unverified={unverified}" if unverified else ""))
-    checks += evalkit.generic_checks(article, report)
+    checks += evalkit.generic_checks(article, report, ex)
+    left = re.findall(r"\{\{\s*quote[^}]*", json.dumps([findings, expl], ensure_ascii=False))      # 형식이 틀린 자리표시(음수 위치 등)도 남은 것으로 본다
+    checks.append(chk("P3_placeholders_resolved", not left, f"unresolved={left}" if left else ""))
     checks += quote_checks(report, ex, corpus)
     checks += category_checks(sc, article, report, ex, corpus)
     p4 = None

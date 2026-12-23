@@ -26,8 +26,8 @@
       },
       "evidence": [
         {
-          "source_id": "pac_cases:1212",
-          "passage_id": "pac_cases:1212#8585:2025서울조정1362‧1363‧1364#c1"
+          "source_id": "lawgo_prec:127046",
+          "passage_id": "lawgo_prec:127046:2004다50747#c1"
         }
       ],
       "counter_considerations": [
@@ -39,8 +39,8 @@
     "finding-001": {
       "applicable_issue": "반론보도 경로. 사실 오류를 전제로 하는 정정보도 경로와 구분한다.",
       "article_context": "도입 일정은 공시 문서와 일치하고 효용 평가는 취재원의 발언으로 처리됐다.",
-      "support": "조정 사례 passage의 앞부분: “{{quote|pac_cases:1212#8585:2025서울조정1362‧1363‧1364#c1|0|40}}”",
-      "differences": "인용한 사례는 사실관계 오류가 인정돼 정정이 이뤄진 사안이다. 이번 기사에서 사실 오류를 보여 주는 근거는 없다.",
+      "support": "반론보도 청구인의 범위에 관한 판결 문장: “{{quote|lawgo_prec:127046:2004다50747#c1|525|45}}”",
+      "differences": "인용한 판결은 옛 정기간행물법에 따라 누가 반론보도를 청구할 수 있는지를 다룬다. 이번 기사에서 사실 오류를 보여 주는 근거는 없어 정정 경로로 표시하지 않는다.",
       "required_checks": [
         "반론 요청 접수 여부 확인"
       ],

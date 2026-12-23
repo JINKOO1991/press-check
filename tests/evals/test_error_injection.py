@@ -55,6 +55,22 @@ def test_post_validation_number_tampering_caught_by_independent_check(corpus, ar
     assert {c["name"] for c in checks if c["status"] == "fail"} >= {"G3_no_new_numbers"}
 
 
+def test_probability_in_explanation_fails(run_case, mk):
+    f = mk("headline_certainty", "title", TITLE, replacement="회사 돈 빼돌린 혐의…경찰, 대표 수사")
+    res = run_case("headline_certainty", [f], {"finding-001": {"uncertainty": "패소 확률은 70%로 본다."}})
+    assert "G4_no_probability" in failed_names(res)
+
+
+@pytest.mark.parametrize("text,ok", [("납품 단가를 5% 내렸다는 대목이다.", True), ("패소 가능성은 5%다.", False), ("5%의 패소 위험이 있다.", False), ("단가를 6% 내렸다.", False),
+                                     ("패소 가능성은 1심에서 5%다.", False), ("손해배상액을 5% 줄였다.", True), ("납품 단가가 5% 오를 가능성이 있다.", True),
+                                     ("패소율은 5%다.", False), ("패소율을 5%로 본다.", False), ("패소율이 5%까지 오를 가능성이 있다.", False), ("패소 위험이 5% 늘었다.", False), ("패소 확률이 5%로 오를 가능성이 있다.", False)])
+def test_percent_from_article_is_allowed_only_outside_risk_wording(text, ok):
+    article = {"blocks": [{"block_id": "p1", "section": "body", "text": "납품 단가를 5% 내렸다."}]}
+    f = {"finding_id": "F-1", "span": {"block_id": "p1", "start": 0, "end": 2, "quote": "납품"}, "reason_short": text, "suggested_edit": {"mode": "none"}}
+    status = {c["name"]: c["status"] for c in evalkit.generic_checks(article, {"findings": [f]})}["G4_no_probability"]
+    assert (status == "pass") is ok
+
+
 # ---- 직접 인용 변경 ----------------------------------------------------------
 
 Q = "내년 예산안은 모든 항목을 투명하게 공개하겠다"

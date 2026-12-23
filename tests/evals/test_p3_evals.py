@@ -109,6 +109,14 @@ def test_pass_path_and_materialized_quote(idx):
     assert {"P3_links_in_index", "P3_cited_evidence_in_index", "P3_quotes_match_source", "P3_no_overedit", "P3_no_added_facts", "G2_direct_quotes_preserved"} <= {x["name"] for x in row["checks"]}
 
 
+@pytest.mark.parametrize("start,length,marks", [(100000, 20, "“”"), (0, 100000, "“”"), (0, 0, "“”"), (100000, 20, '""'), (100000, 20, "  "), (-1, 45, '""')])
+def test_placeholder_outside_the_source_text_fails(idx, start, length, marks):
+    c, _ = idx
+    out = finding(sl.J2, "lawgo_prec:900002", support="판결 일부: %s{{quote|%s|%d|%d}}%s" % (marks[0], sl.J2, start, length, marks[1]))
+    row = run_one(c, scenario("opinion_commentary", sl.J2, "lawgo_prec:900002"), out)
+    assert row["status"] == "fail" and "P3_placeholders_resolved" in names(row)
+
+
 def test_missing_link_is_pending_corpus_not_fail(idx):
     c, _ = idx
     sc = scenario("opinion_commentary", "lawgo_prec:999:2099다1#c1", "lawgo_prec:999")
