@@ -1,0 +1,244 @@
+"""클로드·챗GPT 홈페이지용 묶음(devtools/web_plugin): MCP 서버 없이 스킬 폴더만으로 같은 도구가 이어서 실행된다."""
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import synth_ledger as sl  # noqa: E402
+
+from press_review import config, corpus_sqlite  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location("web_plugin_build", REPO / "devtools" / "web_plugin" / "build.py")
+web = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(web)
+NOW = dt.datetime(2026, 11, 7, 9, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))
+ARTICLE = "제목: 가온시장, 예산 빼돌렸다\n\n가온시 감사위원회는 23일 예산 집행이 부적정했다는 감사 결과를 공개했다. 시장은 답하지 않았다."
+
+
+@pytest.fixture()
+def package(tmp_path, monkeypatch):
+    """합성 색인으로 만든 묶음을 푼 폴더. 묶음 안 config.py 의 고정값도 합성 색인 값으로 바꾼다."""
+    data = tmp_path / "data"
+    corpus_sqlite.build_index(sl.build_ledger(data / "corpus"), data / "index", now=NOW)
+    index = data / "index" / (data / "index" / "CURRENT").read_text(encoding="utf-8").strip()
+    raw = index.read_bytes()
+    pins = {"BUNDLE_PIN_FILENAME": index.name, "BUNDLE_PIN_SIZE": len(raw), "BUNDLE_PIN_SHA256": hashlib.sha256(raw).hexdigest()}
+    for k, v in pins.items():
+        monkeypatch.setattr(config, k, v)
+    web.build(index, tmp_path / "web.zip")
+    with zipfile.ZipFile(tmp_path / "web.zip") as z:
+        z.extractall(tmp_path / "web")
+    cfg = tmp_path / "web" / "skills" / "press-check" / "scripts" / "engine" / "press_review" / "config.py"
+    src = cfg.read_text(encoding="utf-8")
+    for k, v in pins.items():
+        src, n = re.subn(rf"^{k}: .*$", lambda _: f"{k} = {v!r}", src, flags=re.M)
+        assert n == 1
+    cfg.write_text(src, encoding="utf-8")
+    return tmp_path / "web"
+
+
+def run(package, tool, args=None, text=None):
+    base = package.parent
+    opts = []
+    if args is not None:
+        (base / "args.json").write_text(json.dumps(args, ensure_ascii=False), encoding="utf-8")
+        opts += ["--args", str(base / "args.json")]
+    if text is not None:
+        (base / "a.txt").write_text(text, encoding="utf-8")
+        opts += ["--text", str(base / "a.txt")]
+    return tool_run(package, tool, *opts)
+
+
+def tool_run(package, *argv):
+    base = package.parent
+    p = subprocess.run([sys.executable, "-I", str(package / "skills/press-check/scripts/press_check.py"), *map(str, argv)], cwd=base, capture_output=True, timeout=60,
+                       env={**{k: v for k, v in os.environ.items() if not k.startswith(("PRESS_", "CLAUDE_"))}, "PRESS_CHECK_WORK_DIR": str(base / "work")})
+    assert b"Traceback" not in p.stderr
+    return p.returncode, p.stdout.decode("utf-8")
+
+
+def submit(package):
+    code, out = run(package, "prepare_article", text=ARTICLE)
+    art = json.loads(out)
+    title = art["blocks"][0]["text"]
+    s = title.index("빼돌렸다")
+    finding = {"finding_id": "F-1", "span": {"block_id": "title", "start": s, "end": s + 4, "quote": "빼돌렸다"}, "priority_stars": 3, "issue_category": "headline_certainty",
+               "review_confidence": "low", "reason_short": "제목이 감사 결과보다 앞서감", "suggested_edit": {"mode": "replace", "replacement": "집행 부적정 지적"}, "evidence": []}
+    code, out = run(package, "submit_report", {"article_handle": art["article_handle"], "findings": [finding], "overall_status": "partial", "coverage_notes": ["시험"]})
+    assert code == 0, out
+    return art, re.search(r"report_id: (\S+)", out)[1]
+
+
+def test_tools_continue_across_separate_runs(package):
+    art, rid = submit(package)
+    code, out = run(package, "search_cases", [{"query": "2021다20003", "limit": 1}, {"query": "정정보도", "limit": 1}])
+    assert code == 0 and sl.J2 in out and "[2/2]" in out
+    code, out = run(package, "build_revision", {"report_id": rid, "article_sha256": art["article_sha256"]})
+    assert code == 0 and "집행 부적정 지적" in json.loads(out)["revised_blocks"][0]["text"]
+    code, out = run(package, "explain_finding", {"report_id": rid, "finding_id": "F-1"})
+    assert code == 0 and "빼돌렸다" in out
+    if os.name == "posix":
+        assert (package.parent / "work").stat().st_mode & 0o077 == 0 and (package.parent / "work" / "state.json").stat().st_mode & 0o077 == 0
+
+
+def test_expired_manuscript_is_deleted_on_the_next_run(package):
+    _, rid = submit(package)
+    state = package.parent / "work" / "state.json"
+    items = json.loads(state.read_text(encoding="utf-8"))
+    state.write_text(json.dumps({k: [1.0, v] for k, (_, v) in items.items()}, ensure_ascii=False), encoding="utf-8")
+    code, out = run(package, "explain_finding", {"report_id": rid, "finding_id": "F-1"})
+    assert code == 1 and not state.exists()
+
+
+@pytest.mark.parametrize("damage", [lambda b: b[: len(b) // 2], lambda b: web.lzma.compress(b"x" * config.BUNDLE_PIN_SIZE), None])
+def test_damaged_or_missing_case_data_stops_the_review(package, damage):
+    packed = next((package / "skills/press-check/scripts/data").iterdir())
+    if damage is None:
+        packed.unlink()
+    else:
+        packed.write_bytes(damage(packed.read_bytes()))
+    code, out = run(package, "corpus_status")
+    assert code == 2 and "다시 내려받아" in out
+    assert not [p for p in (package.parent / "work" / "data").rglob("*") if p.is_file()]
+
+
+def _kept_index(package):
+    code, out = run(package, "corpus_status")
+    assert code == 0, out
+    return next(p for p in (package.parent / "work" / "data").rglob("*.sqlite"))
+
+
+def test_kept_index_with_other_content_is_unpacked_again(package):
+    kept = _kept_index(package)
+    good = kept.read_bytes()
+    kept.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))                       # 크기는 같고 내용만 다르다
+    assert _kept_index(package).read_bytes() == good
+
+
+@pytest.mark.parametrize("argv", [["corpus_status", "--args", "bad.json"], ["corpus_status", "--args"], ["no_such_tool"], []])
+def test_old_files_of_the_tool_are_removed_even_when_the_command_is_wrong(package, argv):
+    folder = Path(run(package, "input_dir")[1].strip())
+    work = folder.parent
+    assert work == package.parent / "work"
+    (folder / "job1").mkdir()
+    old, kept = [folder / "a.txt", folder / "job1" / "a.txt", work / "tmp" / "x"], [folder / "b.txt", work / "tmp" / "y", work / "state-original.txt", work / "unpack-mine"]
+    for p in old + kept:
+        p.write_text(ARTICLE, encoding="utf-8")
+    for p in old + kept[2:]:                                                  # 두 폴더 밖의 파일은 오래됐어도 도구의 것이 아니다
+        os.utime(p, (1, 1))
+    (package.parent / "bad.json").write_text("{", encoding="utf-8")
+    assert tool_run(package, *argv)[0] == 2
+    assert not any(p.exists() for p in old) and all(p.exists() for p in kept)
+
+
+def test_input_files_are_removed_after_success_but_the_users_own_file_is_kept(package):
+    folder = Path(run(package, "input_dir")[1].strip())
+    mine = package.parent / "my.txt"
+    (folder / "job1").mkdir()
+    for p in (folder / "a.txt", folder / "job1" / "a.txt", mine):
+        p.write_text(ARTICLE, encoding="utf-8")
+        assert tool_run(package, "prepare_article", "--text", p)[0] == 0
+        assert p.exists() is (p == mine)
+    assert not list((folder.parent / "tmp").iterdir())
+    (folder / "b.json").write_text('{"report_id": "none", "finding_id": "F-1"}', encoding="utf-8")
+    assert tool_run(package, "explain_finding", "--args", folder / "b.json")[0] == 1 and (folder / "b.json").exists()      # 실패하면 고쳐 다시 쓰도록 남긴다
+
+
+def test_input_written_by_another_run_under_the_same_name_survives(tmp_path, monkeypatch):
+    """겹쳐 실행된 명령이 같은 이름으로 만든 새 파일을 앞 명령이 지우거나 덮지 않는다."""
+    spec = importlib.util.spec_from_file_location("web_plugin_run", REPO / "devtools" / "web_plugin" / "press_check.py")
+    pc = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(REPO / "plugins" / "press-check" / "engine"))
+    spec.loader.exec_module(pc)
+    work = tmp_path / "w"
+    config.private_mkdir(work)
+    p = pc.sub_dir(work, "input") / "args.json"
+    for succeed in (True, False):
+        p.write_text("first", encoding="utf-8")
+        ns = pc.argparse.Namespace(args=str(p), text=None)
+        with pc.own_inputs(ns, work) as done:
+            assert Path(ns.args).read_text(encoding="utf-8") == "first" and not p.exists()
+            p.write_text("second", encoding="utf-8")
+            if succeed:
+                done.append(True)
+        left = [q.read_text(encoding="utf-8") for q in pc.sub_dir(work, "tmp").iterdir()]
+        assert p.read_text(encoding="utf-8") == "second" and left == ([] if succeed else ["first"])      # 되돌리지 못한 원고는 임시 폴더에 남긴다
+    monkeypatch.setattr(pc.os, "getpid", lambda: 789)                         # 끊긴 실행이 남긴 원고를 같은 번호의 다음 실행이 덮지 않는다
+    monkeypatch.setattr(pc.os, "unlink", lambda *_: None)
+    for text in ("third", "fourth"):
+        p.write_text(text, encoding="utf-8")
+        with pc.own_inputs(pc.argparse.Namespace(args=str(p), text=None), work) as done:
+            done.append(True)
+    monkeypatch.undo()
+    assert {q.read_text(encoding="utf-8") for q in pc.sub_dir(work, "tmp").iterdir()} == {"first", "third", "fourth"}
+
+
+def test_folder_given_instead_of_a_file_stays_where_it_was(package):
+    folder = Path(run(package, "input_dir")[1].strip())
+    (folder / "job1").mkdir()
+    (folder / "job1" / "a.txt").write_text(ARTICLE, encoding="utf-8")
+    assert tool_run(package, "prepare_article", "--text", folder / "job1")[0] == 2
+    assert (folder / "job1" / "a.txt").exists() and not list((folder.parent / "tmp").iterdir())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fcntl 잠금")
+def test_overlapping_runs_take_turns(package):
+    import fcntl
+    run(package, "input_dir")
+    with open(package.parent / "work" / "lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        p = subprocess.Popen([sys.executable, "-I", str(package / "skills/press-check/scripts/press_check.py"), "no_such_tool"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env={**os.environ, "PRESS_CHECK_WORK_DIR": str(package.parent / "work")})
+        with pytest.raises(subprocess.TimeoutExpired):
+            p.wait(timeout=2)
+    assert p.wait(timeout=30) == 2
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX 권한")
+def test_work_folder_open_to_others_is_not_used(package):
+    (package.parent / "work").mkdir()
+    (package.parent / "work").chmod(0o755)                                    # umask 와 무관하게
+    code, out = run(package, "prepare_article", text=ARTICLE)
+    assert code == 2 and "작업 폴더" in out and not (package.parent / "work" / "state.json").exists()
+
+
+def test_package_holds_only_the_skill(package):
+    names = {p.relative_to(package).as_posix() for p in package.rglob("*") if p.is_file()}
+    claude, codex = (json.loads((package / d / "plugin.json").read_text(encoding="utf-8")) for d in (".claude-plugin", ".codex-plugin"))
+    assert claude["name"] == codex["name"] == "press-check-web" and codex["skills"] == "./skills/"
+    ui = codex["interface"]                         # 챗GPT 업로드 규칙(developers.openai.com/plugins/deploy/submission-errors, 2026-12-23)
+    assert all(isinstance(ui[k], str) and 0 < len(ui[k]) <= n and "\n" not in ui[k] for k, n in {"displayName": 80, "shortDescription": 240, "longDescription": 4000, "developerName": 120}.items())
+    assert ui["category"] == "Productivity" and all(isinstance(c, str) and 0 < len(c) <= 120 for c in ui["capabilities"]) and len(ui["defaultPrompt"]) <= 3
+    assert {n.split("/")[0] for n in names} == {".claude-plugin", ".codex-plugin", "LICENSE", "README.md", "skills"}
+    assert not [n for n in names if "ingestion" in n or "deepseek" in n or n.endswith((".mcp.json", ".pyc"))]
+
+
+def test_skill_text_keeps_review_steps_and_drops_mcp_names():
+    src = (REPO / "plugins/press-check/skills/review/SKILL.md").read_text(encoding="utf-8")
+    out = web.web_skill(src)
+    assert out.startswith("---\nname: press-check\n") and "scripts/press_check.py" in out
+    assert not [w for w in web.LEFTOVERS if w in out]
+    heads = [ln for ln in src.split("\n") if re.match(r"## \d+\. ", ln)]
+    assert heads and all(h in out for h in heads)
+    marker = "## 도구나 판례 자료가 없을 때"
+    table = "필드 계약, 위험 경로 판단표"
+    for broken in (src.replace(marker, ""), src + "\n" + marker, src.replace("로도 볼 수 있다", ""), src.replace(table, marker + "\n" + table)):
+        with pytest.raises(web.BuildError):
+            web.web_skill(broken)
+
+
+def test_build_refuses_an_index_other_than_the_pinned_one(tmp_path):
+    (tmp_path / "x.sqlite").write_bytes(b"x")
+    with pytest.raises(web.BuildError):
+        web.build(tmp_path / "x.sqlite", tmp_path / "out.zip")
+    assert not (tmp_path / "out.zip").exists()
