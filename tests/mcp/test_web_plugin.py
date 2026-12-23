@@ -27,23 +27,16 @@ ARTICLE = "제목: 가온시장, 예산 빼돌렸다\n\n가온시 감사위원�
 
 @pytest.fixture()
 def package(tmp_path, monkeypatch):
-    """합성 색인으로 만든 묶음을 푼 폴더. 묶음 안 config.py 의 고정값도 합성 색인 값으로 바꾼다."""
+    """합성 색인으로 만든 묶음을 푼 폴더. 색인이 여러 조각으로 나뉘게 조각 크기를 줄인다."""
     data = tmp_path / "data"
     corpus_sqlite.build_index(sl.build_ledger(data / "corpus"), data / "index", now=NOW)
     index = data / "index" / (data / "index" / "CURRENT").read_text(encoding="utf-8").strip()
     raw = index.read_bytes()
-    pins = {"BUNDLE_PIN_FILENAME": index.name, "BUNDLE_PIN_SIZE": len(raw), "BUNDLE_PIN_SHA256": hashlib.sha256(raw).hexdigest()}
-    for k, v in pins.items():
-        monkeypatch.setattr(config, k, v)
-    web.build(index, tmp_path / "web.zip")
+    monkeypatch.setattr(web, "PIN", {"BUNDLE_PIN_FILENAME": index.name, "BUNDLE_PIN_SIZE": len(raw), "BUNDLE_PIN_SHA256": hashlib.sha256(raw).hexdigest()})
+    monkeypatch.setattr(web, "PART_BYTES", len(web.lzma.compress(raw, preset=9)) // 3 + 1)
+    web.build(index, tmp_path / "web.zip", tmp_path / "repo")
     with zipfile.ZipFile(tmp_path / "web.zip") as z:
         z.extractall(tmp_path / "web")
-    cfg = tmp_path / "web" / "skills" / "press-check" / "scripts" / "engine" / "press_review" / "config.py"
-    src = cfg.read_text(encoding="utf-8")
-    for k, v in pins.items():
-        src, n = re.subn(rf"^{k}: .*$", lambda _: f"{k} = {v!r}", src, flags=re.M)
-        assert n == 1
-    cfg.write_text(src, encoding="utf-8")
     return tmp_path / "web"
 
 
@@ -100,15 +93,24 @@ def test_expired_manuscript_is_deleted_on_the_next_run(package):
     assert code == 1 and not state.exists()
 
 
-@pytest.mark.parametrize("damage", [lambda b: b[: len(b) // 2], lambda b: web.lzma.compress(b"x" * config.BUNDLE_PIN_SIZE), None])
+def _drop(n):
+    return lambda parts: parts[n].unlink()
+
+
+def _other_content(parts):
+    parts[0].write_bytes(web.lzma.compress(b"x" * web.PIN["BUNDLE_PIN_SIZE"]))
+    for p in parts[1:]:
+        p.unlink()
+
+
+@pytest.mark.parametrize("damage", [_drop(0), _drop(1), _drop(2), _other_content, lambda parts: [p.unlink() for p in parts],
+                                    lambda parts: parts[1].write_bytes(parts[1].read_bytes()[:-1])])
 def test_damaged_or_missing_case_data_stops_the_review(package, damage):
-    packed = next((package / "skills/press-check/scripts/data").iterdir())
-    if damage is None:
-        packed.unlink()
-    else:
-        packed.write_bytes(damage(packed.read_bytes()))
+    parts = sorted((package / "skills/press-check/scripts/data").iterdir())
+    assert len(parts) == 3
+    damage(parts)
     code, out = run(package, "corpus_status")
-    assert code == 2 and "다시 내려받아" in out
+    assert code == 2 and "다시 추가해" in out
     assert not [p for p in (package.parent / "work" / "data").rglob("*") if p.is_file()]
 
 
@@ -217,10 +219,21 @@ def test_package_holds_only_the_skill(package):
     claude, codex = (json.loads((package / d / "plugin.json").read_text(encoding="utf-8")) for d in (".claude-plugin", ".codex-plugin"))
     assert claude["name"] == codex["name"] == "press-check-web" and codex["skills"] == "./skills/"
     ui = codex["interface"]                         # 챗GPT 업로드 규칙(developers.openai.com/plugins/deploy/submission-errors, 2026-12-23)
-    assert all(isinstance(ui[k], str) and 0 < len(ui[k]) <= n and "\n" not in ui[k] for k, n in {"displayName": 80, "shortDescription": 240, "longDescription": 4000, "developerName": 120}.items())
+    assert all(isinstance(ui[k], str) and 0 < len(ui[k]) <= n and "\n" not in ui[k] for k, n in {"displayName": 30, "shortDescription": 30, "developerName": 80}.items())
+    assert 0 < len(ui["longDescription"]) <= 4000 and (package / ui["logo"]).is_file() and (package / ui["composerIcon"]).is_file()
     assert ui["category"] == "Productivity" and all(isinstance(c, str) and 0 < len(c) <= 120 for c in ui["capabilities"]) and len(ui["defaultPrompt"]) <= 3
-    assert {n.split("/")[0] for n in names} == {".claude-plugin", ".codex-plugin", "LICENSE", "README.md", "skills"}
+    assert {n.split("/")[0] for n in names} == {".claude-plugin", ".codex-plugin", "LICENSE", "README.md", "assets", "skills"}
+    assert not re.search("[A-Za-z]", claude["displayName"])                   # 클로드 목록은 두 문자를 섞은 이름을 막는다
     assert not [n for n in names if "ingestion" in n or "deepseek" in n or n.endswith((".mcp.json", ".pyc"))]
+
+
+def test_repo_folder_holds_the_same_plugin_as_the_file(package):
+    repo = package.parent / "repo"
+    entry, = json.loads((repo / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))["plugins"]
+    tree = lambda root: {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    assert entry["name"] == "press-check-web" and tree(repo / entry["source"]) == tree(package)
+    with pytest.raises(web.BuildError):             # 이전 판 위에 덮어쓰지 않는다
+        web.write_repo(tree(package), repo)
 
 
 def test_skill_text_keeps_review_steps_and_drops_mcp_names():

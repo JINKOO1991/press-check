@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import io
 import json
 import lzma
 import os
@@ -87,14 +88,15 @@ def _is_pinned(p: Path) -> bool:
 
 
 def open_corpus(work: Path):
-    """묶음에 든 압축 색인을 처음 한 번 풀고, 코드에 고정한 해시·크기와 같을 때만 연다. 판본마다 폴더가 달라 다른 판본의 색인을 열지 않는다."""
+    """묶음에 나누어 든 압축 색인을 처음 한 번 이어 풀고, 코드에 고정한 해시·크기와 같을 때만 연다. 판본마다 폴더가 달라 다른 판본의 색인을 열지 않는다."""
     index = work / "data" / config.BUNDLE_PIN_SHA256[:16]
     target = index / config.BUNDLE_PIN_FILENAME
     if not _is_pinned(target):
         config.private_mkdir(index)
-        packed = HERE / "data" / (config.BUNDLE_PIN_FILENAME + ".xz")
-        if not packed.is_file():
-            raise Stop("판례 자료 파일이 묶음에 없습니다. 플러그인 파일을 다시 내려받아 올려 주세요.")
+        parts = sorted((HERE / "data").glob(config.BUNDLE_PIN_FILENAME + ".xz.*"))
+        if not parts:
+            raise Stop("판례 자료 파일이 묶음에 없습니다. 플러그인을 지우고 다시 추가해 주세요.")
+        packed = io.BytesIO(b"".join(p.read_bytes() for p in parts))
         fd, tmp = tempfile.mkstemp(dir=sub_dir(work, "tmp"))
         try:
             digest, size = hashlib.sha256(), 0
@@ -106,10 +108,10 @@ def open_corpus(work: Path):
                     digest.update(chunk)
                     out.write(chunk)
             if size != config.BUNDLE_PIN_SIZE or digest.hexdigest() != config.BUNDLE_PIN_SHA256:
-                raise Stop("판례 자료가 손상됐거나 배포본과 다릅니다. 플러그인 파일을 다시 내려받아 올려 주세요.")
+                raise Stop("판례 자료가 손상됐거나 배포본과 다릅니다. 플러그인을 지우고 다시 추가해 주세요.")
             os.replace(tmp, target)
         except (lzma.LZMAError, EOFError):
-            raise Stop("판례 자료를 풀 수 없습니다. 플러그인 파일을 다시 내려받아 올려 주세요.") from None
+            raise Stop("판례 자료를 풀 수 없습니다. 플러그인을 지우고 다시 추가해 주세요.") from None
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)

@@ -6,11 +6,10 @@
 
 ## 클로드·챗GPT 홈페이지에서 쓰기
 
-1. [press-check-web.zip](https://github.com/JINKOO1991/press-check/releases/download/bundle-20261223/press-check-web.zip)을 내려받습니다. 압축은 풀지 않습니다.
-2. 파일을 올립니다. 한 번만 하면 됩니다.
-   - 클로드: [플러그인](https://claude.ai/customize/plugins) → 추가 → 플러그인 업로드. 안 되면 설정 → 기능에서 "코드 실행 및 파일 생성"을 켭니다.
-   - 챗GPT: 플러그인 메뉴 → ZIP 파일 추가
-3. 새 채팅에 기사를 붙여 넣고 "검토해 줘"라고 보냅니다.
+1. 플러그인을 추가합니다. 한 번만 하면 됩니다.
+   - 클로드: [플러그인](https://claude.ai/customize/plugins) → 추가 → 마켓플레이스 추가에 `JINKOO1991/press-check-web`을 넣고, 목록에 나온 "기사 분쟁 검토"를 추가합니다. 실행되지 않으면 설정 → 기능에서 "코드 실행 및 파일 생성"을 켭니다.
+   - 챗GPT: [press-check-web.zip](https://github.com/JINKOO1991/press-check/releases/download/bundle-20261223/press-check-web.zip)을 내려받아 플러그인 메뉴에서 ZIP 파일로 추가합니다. 압축은 풀지 않습니다.
+2. 새 채팅에 기사를 붙여 넣고 "검토해 줘"라고 보냅니다.
 
 문제 표현, 이유, 고칠 문장을 담은 표와 고친 기사가 나옵니다. 근거가 궁금하면 "첫 번째 항목 자세히 설명해 줘"라고 물어보세요.
 
@@ -28,7 +27,7 @@ Claude Code를 다시 시작한 뒤 기사를 붙여 넣고 "검토해 줘"라�
 ## 알아 둘 것
 
 - 기사 내용은 쓰는 서비스의 회사(클로드는 Anthropic, 챗GPT는 OpenAI)로 전송됩니다. 알려지면 안 되는 취재원 정보는 지우고 넣으세요.
-- 근거는 판결, 헌법재판소 결정, 선거보도 심의결과 2,079건에서 찾습니다. 언론중재위원회 사례는 들어 있지 않습니다.
+- 근거는 판결과 헌법재판소 결정 1,986건에서 찾습니다. Claude Code에서는 선거보도 심의결과 93건도 찾습니다. 언론중재위원회 사례는 들어 있지 않습니다.
 - 지적이 없어도 법적으로 안전하다는 뜻은 아닙니다. [검증 범위와 한계](plugins/press-check/README.md#한계와-사용-범위)
 - 자료를 빼 달라는 요청은 [이 절차](docs/TAKEDOWN_REQUESTS_KO.md)로 받아 7일 안에 조치합니다.
 
