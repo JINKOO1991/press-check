@@ -87,7 +87,7 @@ unknown이 허용으로 바뀌는 경로:
 ## 6. 개인정보·실명·시드
 
 - 실명: test_src_lawapi_body.py에 대법원장·대법관 실명(공직자, 판결 공개 정보)과 법무법인명이 있다. 그 밖의 추적 파일에서 역할어+인명 패턴으로는 실존 개인을 찾지 못했다(정규식 한계).
-- 실제 언론사명과 사건 메타데이터: test_p2_g2fix.py:92-93(언론사 3곳과 시정권고 결정번호), docs/coverage/P2_fidelity_audit.md:44(언론사 1곳과 결정번호), evals/search/regression_v0.json(질의어로 쓰인 언론사명), evals/split/media_aliases.json(매체 별칭표). 공개 결정의 메타데이터이며 개인정보는 아니다.
+- 실제 언론사명과 사건 메타데이터: test_p2_g2fix.py:92-93(언론사 3곳과 시정권고 결정번호), docs/coverage/P2_fidelity_audit.md(언론사 1곳과 결정번호, 2026-12-23에 매체명을 지움), evals/search/regression_v0.json(질의어로 쓰인 언론사명), evals/split/media_aliases.json(매체 별칭표). 공개 결정의 메타데이터이며 개인정보는 아니다.
 - 식별 가능 서술: test_p2_g2fix.py:310·315·328(1절).
 - 시드: docs/handoff/court-research-seeds.json은 판례 4건의 URL·날짜·사건번호와 KCI 논문 4건의 URL·제목·연도·권리 상태를 담는다. 저자명과 본문은 없다. source-seeds.json·source-policy-evidence.json은 URL·HTTP 상태·해시와 robots 짧은 인용 1건이다.
 - pilot 응답 집계(docs/coverage/P4_pilot_responses_20261015.md)는 응답자를 '응답자1·2'로만 적는다.
