@@ -8,7 +8,7 @@
 
 1. [press-check-web.zip](https://github.com/JINKOO1991/press-check/releases/download/bundle-20261223/press-check-web.zip)을 내려받습니다. 압축은 풀지 않습니다.
 2. 파일을 올립니다. 한 번만 하면 됩니다.
-   - 클로드: [플러그인](https://claude.ai/customize/plugins) → 추가 → 플러그인 업로드
+   - 클로드: [플러그인](https://claude.ai/customize/plugins) → 추가 → 플러그인 업로드. 안 되면 설정 → 기능에서 "코드 실행 및 파일 생성"을 켭니다.
    - 챗GPT: 플러그인 메뉴 → ZIP 파일 추가
 3. 새 채팅에 기사를 붙여 넣고 "검토해 줘"라고 보냅니다.
 
