@@ -72,9 +72,10 @@ def one_at_a_time(work: Path):
 def clean(work: Path) -> None:
     """보관 시간이 지난 입력 파일과, 실행이 중간에 끊겨 남은 임시 파일을 지운다. 두 폴더 밖의 파일은 건드리지 않는다.
     쓰다 만 파일(OWN)은 잠금을 잡은 지금 쓰는 실행이 없으므로 바로 지운다. 앞선 원고가 새 파일 시각으로 다시 30분 남지 않는다. 잠금이 없는 Windows 에서는 30분을 기다린다."""
-    for p in [*sub_dir(work, "input").rglob("*"), *sub_dir(work, "tmp").iterdir()]:
+    tmp = sub_dir(work, "tmp")
+    for p in [*sub_dir(work, "input").rglob("*"), *tmp.iterdir()]:
         try:
-            if not p.is_dir() and (fcntl and p.parent.name == "tmp" and p.name.startswith(OWN) or time.time() - p.lstat().st_mtime > KEEP_SECONDS):
+            if not p.is_dir() and (fcntl and p.parent == tmp and p.name.startswith(OWN) or time.time() - p.lstat().st_mtime > KEEP_SECONDS):
                 p.unlink()
         except FileNotFoundError:
             pass
@@ -94,8 +95,17 @@ def _is_pinned(p: Path) -> bool:
 
 def _index_from_text(work: Path, listing: Path) -> Path:
     """압축 파일을 받지 않는 서비스용 묶음(build.py --skill-zip): 판례 글 파일(JSON)로 검색 색인을 처음 한 번 만든다.
-    색인 파일의 바이트는 SQLite 판본마다 달라서, 글 파일은 목록의 해시와 견주고 만든 색인은 옆에 적어 둔 해시와 견준다."""
-    index = work / "data" / f"{config.BUNDLE_PIN_SHA256[:16]}-text"
+    색인 파일의 바이트는 SQLite 판본마다 달라서, 글 파일은 목록의 해시와 견주고 만든 색인은 옆에 적어 둔 해시와 견준다.
+    목록은 어느 색인에서 나왔는지를 코드의 고정값과 견준다. 만든 색인의 폴더는 목록마다 달라, 이전 판의 파일이 섞이거나 남아도 그 판례로 답하지 않는다."""
+    broken = Stop("판례 자료 파일이 빠졌거나 손상됐습니다. 지우고 다시 추가해 주세요.")
+    raw = listing.read_bytes()
+    try:
+        info = json.loads(raw)
+        if info["index_sha256"] != config.BUNDLE_PIN_SHA256:
+            raise broken
+    except (ValueError, KeyError, TypeError):
+        raise broken from None
+    index = work / "data" / f"{hashlib.sha256(raw).hexdigest()[:16]}-text"
     target, mark = index / config.BUNDLE_PIN_FILENAME, index / "sha256"
     if target.is_file() and mark.is_file() and mark.read_text() == _digest(target):
         return target
@@ -104,7 +114,6 @@ def _index_from_text(work: Path, listing: Path) -> Path:
     os.close(fd)
     c = corpus_sqlite
     try:
-        info = json.loads(listing.read_text(encoding="utf-8"))
         fts = c.fts_trigram_available()             # 없으면 두 글자 검색만으로 돈다(corpus_sqlite)
         with contextlib.closing(sqlite3.connect(tmp)) as db:
             db.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + c._INDEX_SCHEMA + (c._FTS_SCHEMA if fts else ""))
@@ -128,7 +137,7 @@ def _index_from_text(work: Path, listing: Path) -> Path:
         os.replace(tmp, target)
         mark.write_text(_digest(target))
     except (ValueError, KeyError, FileNotFoundError):
-        raise Stop("판례 자료 파일이 빠졌거나 손상됐습니다. 지우고 다시 추가해 주세요.") from None
+        raise broken from None
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

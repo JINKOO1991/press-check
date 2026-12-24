@@ -100,8 +100,11 @@ def test_half_written_state_of_a_killed_run_is_removed_on_the_next_run(package):
     state = (tmp.parent / "state.json").read_text(encoding="utf-8")
     (tmp / "own-killed").write_text(state, encoding="utf-8")
     (tmp / "moved-input").write_text("되돌리지 못한 입력", encoding="utf-8")
+    mine = tmp.parent / "input/tmp/own-draft.txt"           # 입력 폴더 안에 이름만 같은 폴더가 있어도 새 원고는 남는다
+    mine.parent.mkdir(parents=True)
+    mine.write_text(ARTICLE, encoding="utf-8")
     assert run(package, "corpus_status")[0] == 0
-    assert [p.name for p in tmp.iterdir()] == ["moved-input"] and (tmp.parent / "state.json").exists()
+    assert [p.name for p in tmp.iterdir()] == ["moved-input"] and (tmp.parent / "state.json").exists() and mine.exists()
 
 
 def _drop(n):
@@ -281,6 +284,26 @@ def test_skill_zip_runs_the_same_review_without_compressed_files(skill):
     assert code == 0 and "집행 부적정 지적" in out
 
 
+def test_skill_zip_finds_the_same_cases_as_the_plugin(package, skill):
+    queries = [{"query": q, "limit": 5} for q in (sl.J2, "정정보도", "정정", "명예훼손 위법성")]
+    code, out = run(skill, "search_cases", queries)
+    assert code == 0 and sl.J2 in out and (code, out) == run(package, "search_cases", queries)
+
+
+def test_skill_zip_does_not_answer_with_cases_of_another_edition(skill):
+    data = skill / "skills/press-check/scripts/data"
+    listing = json.loads((data / "cases.json").read_text(encoding="utf-8"))
+    assert run(skill, "corpus_status")[0] == 0              # 이전 판의 색인이 남아 있다
+    (data / "cases.json").write_text(json.dumps({**listing, "index_sha256": "0" * 64}), encoding="utf-8")
+    code, out = run(skill, "corpus_status")
+    assert code == 2 and "손상" in out
+    first = json.loads((data / "cases-01.json").read_text(encoding="utf-8"))
+    raw = json.dumps(first[1:], ensure_ascii=False).encode()      # 같은 고정값이어도 글 파일이 바뀐 판은 색인을 새로 만든다
+    (data / "cases-01.json").write_bytes(raw)
+    (data / "cases.json").write_text(json.dumps({**listing, "files": {**listing["files"], "cases-01.json": hashlib.sha256(raw).hexdigest()}}), encoding="utf-8")
+    assert run(skill, "corpus_status")[0] == 0 and len(list((skill.parent / "work").glob("data/*-text/*.sqlite"))) == 2
+
+
 def test_skill_zip_checks_its_text_files_and_its_kept_index(skill):
     assert run(skill, "corpus_status")[0] == 0
     kept, = (skill.parent / "work").glob("data/*-text/*.sqlite")
@@ -310,6 +333,34 @@ def test_skill_zip_is_not_made_when_the_text_differs_from_the_index(package, mon
     assert not (base / "skill.zip").exists()
 
 
+def test_skill_zip_refuses_a_binary_file_and_a_file_that_is_already_in_use(package, monkeypatch):
+    base = package.parent
+    index, = (base / "data/index").glob("*.sqlite")
+    before = index.read_bytes()
+    for out, skill_zip in ((base / "a.zip", base / "a.zip"), (base / "a.zip", index), (index, None)):
+        with pytest.raises(web.BuildError, match="겹칩니다"):
+            web.build(index, out, skill_zip=skill_zip)
+    with pytest.raises(web.BuildError, match="저장소 폴더 안"):
+        web.build(index, base / "a.zip", base / "new", base / "new/skill.zip")
+    assert index.read_bytes() == before and not (base / "a.zip").exists()
+    whole = web.text_data
+    monkeypatch.setattr(web, "text_data", lambda db: {**whole(db), "x.json": b"\0\x05"})
+    with pytest.raises(web.BuildError, match="받지 않는 형식"):
+        web.build(index, base / "a.zip", skill_zip=base / "skill.zip")
+    assert not (base / "skill.zip").exists()
+
+
+def test_index_comparison_sees_how_the_search_words_are_cut():
+    seen = []
+    for cut in ("trigram", "unicode61", None):
+        db = web.sqlite3.connect(":memory:")
+        db.executescript(corpus_sqlite._INDEX_SCHEMA + (corpus_sqlite._FTS_SCHEMA.replace("trigram", cut) if cut else ""))
+        seen.append(db)
+    assert web._tables(seen[0]) != web._tables(seen[1])
+    with pytest.raises(web.BuildError, match="세 글자 검색"):
+        web.text_data(seen[2])
+
+
 def test_build_refuses_an_index_other_than_the_pinned_one(tmp_path):
     (tmp_path / "x.sqlite").write_bytes(b"x")
     with pytest.raises(web.BuildError):
@@ -320,9 +371,11 @@ def test_build_refuses_an_index_other_than_the_pinned_one(tmp_path):
 def test_pins_set_again_later_in_the_config_are_refused():
     src = (REPO / "plugins/press-check/engine/press_review/config.py").read_text(encoding="utf-8")
     assert web.web_config(src + '\n"""\nBUNDLE_PIN_SIZE (바이트)는 색인의 크기다.\n"""\n')
-    for again in ("BUNDLE_PIN_SIZE = 1", "if BUNDLE_RELEASE_BASE_URL:\n    BUNDLE_PIN_SHA256 = 'x'", "a = BUNDLE_PIN_FILENAME = 'x'"):
-        with pytest.raises(web.BuildError, match="두 번 이상"):
-            web.web_config(src + "\n" + again + "\n")
+    line = re.search(r"^BUNDLE_PIN_SIZE: .*$", src, re.M)[0]
+    for bad in (src + "\nBUNDLE_PIN_SIZE = 1\n", src + "\nif BUNDLE_RELEASE_BASE_URL:\n    BUNDLE_PIN_SHA256 = 'x'\n", src + "\na = BUNDLE_PIN_FILENAME = 'x'\n",
+                src.replace(line, line + "; BUNDLE_PIN_SIZE = 1"), src.replace(line, f'"""\n{line}\n"""\nBUNDLE_PIN_SIZE = 1')):
+        with pytest.raises(web.BuildError, match="하나가 아닙니다"):
+            web.web_config(bad)
 
 
 def test_build_refuses_a_zip_inside_the_repo_folder(tmp_path):

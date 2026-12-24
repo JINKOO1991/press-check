@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import itertools
 import json
 import lzma
 import os
@@ -203,16 +204,18 @@ def _index_bytes(bundle: Path) -> bytes:
 
 
 def web_config(src: str) -> str:
-    """묶음에 넣는 config.py: 색인 고정값만 홈페이지용으로 바꾼다."""
-    for key, value in PIN.items():
-        src, n = re.subn(rf"^({key}: [^=\n]*= ).*$", lambda m: m[1] + json.dumps(value), src, flags=re.M)
-        if n != 1:
-            raise BuildError(f"config.py 에서 {key} 줄이 {n}번 나옵니다")
-    names = [n.id for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
-    again = [key for key in PIN if names.count(key) != 1]       # 뒤에서(조건문 안에서도) 다시 넣으면 원래 값으로 돌아간다. 설명 문장에 나온 이름은 세지 않는다
-    if again:
-        raise BuildError(f"config.py 에서 값을 두 번 이상 정합니다: {again}")
-    return src
+    """묶음에 넣는 config.py: 색인 고정값만 홈페이지용으로 바꾼다. 설명 문장에 나온 이름은 세지 않고 실제로 값을 정하는 곳만 찾는다.
+    뒤에서(조건문 안에서도) 다시 정하면 원래 값으로 돌아가므로 한 곳이 아니면 멈춘다."""
+    tree, lines = ast.parse(src), src.encode().split(b"\n")
+    stores = [n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    spots = {n.target.id: n.value for n in tree.body if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and isinstance(n.value, ast.Constant)}
+    wrong = [key for key in PIN if stores.count(key) != 1 or key not in spots]
+    if wrong:
+        raise BuildError(f"config.py 에서 값을 정하는 곳이 하나가 아닙니다: {wrong}")
+    for key in sorted(PIN, key=lambda k: (spots[k].lineno, spots[k].col_offset), reverse=True):     # 뒤에서부터 바꿔야 앞의 위치가 그대로다
+        at = spots[key]
+        lines[at.lineno - 1:at.end_lineno] = [lines[at.lineno - 1][:at.col_offset] + json.dumps(PIN[key]).encode() + lines[at.end_lineno - 1][at.end_col_offset:]]
+    return b"\n".join(lines).decode()
 
 
 def _json(data: dict) -> bytes:
@@ -248,6 +251,8 @@ def text_data(db: sqlite3.Connection) -> dict[str, bytes]:
     """색인의 판례를 글 파일로 옮긴다. 본문에서 다시 계산할 수 있는 검색 표(두 글자 표·FTS)는 넣지 않고 실행 파일이 만든다."""
     if db.execute("SELECT count(*) FROM passage_alias").fetchone()[0]:
         raise BuildError("별칭이 있는 색인은 글 파일로 옮기지 않습니다")
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='passages_fts'").fetchone():
+        raise BuildError("세 글자 검색 표가 없는 색인은 글 파일로 옮기지 않습니다")
     cols = [r[1] for r in db.execute("PRAGMA table_info(passages)")]
     rows = []
     for values in db.execute("SELECT * FROM passages ORDER BY rid").fetchall():
@@ -257,19 +262,26 @@ def text_data(db: sqlite3.Connection) -> dict[str, bytes]:
                      "cites": one("SELECT cite FROM cites WHERE rid=? ORDER BY cite"), "case_keys": one("SELECT norm FROM case_numbers WHERE rid=? ORDER BY norm")})
     files = {f"cases-{i // TEXT_ROWS + 1:02d}.json": ("[\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in rows[i:i + TEXT_ROWS]) + "\n]\n").encode()
              for i in range(0, len(rows), TEXT_ROWS)}
-    listing = {"meta": dict(db.execute("SELECT key, value FROM meta")), "files": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}}
+    listing = {"index_sha256": PIN["BUNDLE_PIN_SHA256"], "meta": dict(db.execute("SELECT key, value FROM meta")), "files": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}}
     return {"cases.json": _json(listing), **files}
 
 
 def _tables(db: sqlite3.Connection) -> dict[str, str]:
-    """검색에 쓰는 표마다 내용의 해시. 파일 바이트는 SQLite 판본에 따라 달라 내용으로 견준다."""
-    out = {}
+    """표의 정의와, 검색에 쓰는 표마다 내용의 해시. 파일 바이트는 SQLite 판본에 따라 달라 내용으로 견준다. 검색어를 자르는 방식은 내용에 안 나타나고 정의에만 있다."""
+    out = {name: " ".join(sql.split()) for name, sql in db.execute("SELECT 'sql ' || name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'passages_fts_%'")}
     for name in ("meta", "passages", "passage_alias", "passage_risk", "case_numbers", "cites", "bigram_terms", "passages_fts"):
         digest = hashlib.sha256()
         for row in db.execute(f"SELECT {'rowid, *' if name == 'passages_fts' else '*'} FROM {name} ORDER BY 1, 2"):
             digest.update(repr(tuple(row)).encode())
         out[name] = digest.hexdigest()
     return out
+
+
+def _is_text(data: bytes) -> bool:
+    try:
+        return "\0" not in data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
 
 
 def build_skill_zip(files: dict[str, bytes], index: bytes, out: Path) -> dict:
@@ -283,7 +295,7 @@ def build_skill_zip(files: dict[str, bytes], index: bytes, out: Path) -> dict:
         db = sqlite3.connect(source)
         try:
             skill |= {f"scripts/data/{n}": b for n, b in text_data(db).items()}
-            wrong = [n for n in skill if Path(n).suffix not in SKILL_SUFFIXES]
+            wrong = [n for n, b in skill.items() if Path(n).suffix not in SKILL_SUFFIXES or not _is_text(b)]
             if wrong or len(skill) > SKILL_MAX_FILES or sum(map(len, skill.values())) > SKILL_MAX_BYTES:
                 raise BuildError(f"다른 AI가 받지 않는 형식이거나 한도를 넘습니다: {wrong or [len(skill), sum(map(len, skill.values()))]}")
             made = Path(d) / out.name
@@ -308,8 +320,12 @@ def build_skill_zip(files: dict[str, bytes], index: bytes, out: Path) -> dict:
 
 
 def build(bundle: Path, out: Path, repo: Path | None = None, skill_zip: Path | None = None) -> dict:
-    if repo and repo.resolve() in out.resolve().parents:
+    zips = [p for p in (out, skill_zip) if p]
+    if repo and any(repo.resolve() in p.resolve().parents for p in zips):
         raise BuildError("zip 을 저장소 폴더 안에 만들 수 없습니다. 공식 목록의 파일 크기 한도를 넘습니다")
+    source = bundle / PIN["BUNDLE_PIN_FILENAME"] if bundle.is_dir() else bundle
+    if any(a.resolve() == b.resolve() or a.exists() and b.exists() and a.samefile(b) for a, b in itertools.combinations([source, *zips], 2)):
+        raise BuildError("색인과 zip 파일의 경로가 서로 겹칩니다")
     base = f"skills/{SKILL}"
     engine = PLUGIN / "engine" / "press_review"
     manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
@@ -350,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
     ns = ap.parse_args(argv)
     try:
         print(json.dumps(build(ns.bundle, ns.out, ns.repo, ns.skill_zip), ensure_ascii=False, indent=2))
-    except (BuildError, OSError) as e:
+    except (BuildError, OSError, sqlite3.Error) as e:
         print(f"오류: {e}", file=sys.stderr)
         return 1
     return 0

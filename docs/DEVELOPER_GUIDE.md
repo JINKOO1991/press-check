@@ -62,7 +62,7 @@ python3 devtools/web_plugin/build.py --bundle <홈페이지용 번들 폴더> --
 - 압축을 푼 색인은 `data/<색인 sha256 앞 16자>/`에 둡니다. 다른 판의 색인이 남아 있어도 열지 않습니다.
 - 클로드는 `.claude-plugin/plugin.json`을, 챗GPT는 `.codex-plugin/plugin.json`을 읽습니다. 둘 다 넣습니다.
 - 초안 작성(`draft`) 스킬과 훅은 들어가지 않습니다.
-- `--skill-zip press-check-skill.zip`을 더하면 플러그인 대신 스킬 파일만 받는 다른 AI(제미나이 등)용 zip도 만듭니다. 압축 파일과 이진 파일을 받지 않는 곳이 있어 판례를 JSON 글 파일로 넣고, 검색 색인은 처음 실행할 때 만듭니다. 빌더는 zip을 풀어 한 번 실행하고, 다시 만든 색인의 내용이 원래 색인과 같을 때만 파일을 남깁니다. 실제 서비스에서 끝까지 돌려 보기 전에는 README에 지원한다고 적지 않습니다.
+- `--skill-zip press-check-skill.zip`을 더하면 플러그인 대신 스킬 파일만 받는 다른 AI(제미나이 등)용 zip도 만듭니다. 압축 파일과 이진 파일을 받지 않는 곳이 있어 판례를 JSON 글 파일로 넣고, 검색 색인은 처음 실행할 때 만듭니다. 만든 색인은 `data/<cases.json sha256 앞 16자>-text/`에 두고, `cases.json`에 적힌 색인이 코드의 고정값과 다르면 멈춥니다. 빌더는 zip을 풀어 한 번 실행하고, 다시 만든 색인의 표 정의와 내용이 원래 색인과 같을 때만 파일을 남깁니다. 실제 서비스에서 끝까지 돌려 보기 전에는 README에 지원한다고 적지 않습니다.
 - `tests/mcp/test_web_plugin.py`가 합성 색인으로 전체 흐름을 확인합니다.
 
 ## 검색 색인과 원문 인용 상한
