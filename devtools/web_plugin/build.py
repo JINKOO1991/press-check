@@ -35,6 +35,8 @@ ZIP_DATE = (2026, 1, 1, 0, 0, 0)
 # 홈페이지용 색인의 고정값. 선거보도 심의결과를 빼서 Claude Code 용 번들(config.py)과 다르다(UDEC-46). 묶음 안의 config.py 에는 이 값을 적는다.
 PIN = {"BUNDLE_PIN_SHA256": "db7a273fca753af7b5ae20fce363b98d1f7fde4f9f701af5023dea197bb920dd", "BUNDLE_PIN_SIZE": 53456896,
        "BUNDLE_PIN_FILENAME": "corpus-idx-422005c07ab33146.sqlite"}
+# 홈페이지용은 쓰기 스킬(draft)을 따로 두지 않고 검토 스킬 안에서 새 기사도 쓰게 한다(UDEC-48). 쓰기 전 점검과 작성 규칙은 draft 의 writing.md 를 그대로 넣는다.
+WRITE_WHEN = ' 보도자료나 취재 메모를 주며 "기사로 써 줘"라고 할 때도 쓴다. 이때는 쓰기 전에 분쟁이 될 만한 대목과 비슷한 판례를 먼저 확인한다.'
 TEXT_ROWS = 700                                     # 글 파일 하나에 넣는 판례 수
 SKILL_SUFFIXES = {".md", ".txt", ".py", ".json"}    # 제미나이가 받는 형식 가운데 이 묶음이 쓰는 것(support.google.com/gemini/answer/17094296, 2026-12-24)
 SKILL_MAX_BYTES, SKILL_MAX_FILES = 20_000_000, 100  # 푼 크기와 파일 수. 퍼플렉시티 20MB, 두 곳 모두 100개
@@ -72,7 +74,7 @@ python3 ${CLAUDE_SKILL_DIR}/scripts/press_check.py <도구 이름> --args <입�
 
 판례 자료에는 판결과 헌법재판소 결정만 있고 선거보도 심의결과는 없다. 선거 기사에서 심의 사례가 검색되지 않아도 문제가 없다는 뜻으로 쓰지 않는다.
 
-결과는 12단계에 적힌 세 부분만 보여 준다. 다른 절, 표, 점검 목록, 취재 조언을 덧붙이지 않는다.
+결과는 12단계에 적힌 세 부분만 보여 준다. 다른 절, 표, 점검 목록, 취재 조언을 덧붙이지 않는다. 기사를 새로 썼을 때만 15단계의 목록을 더한다.
 
 """
 
@@ -100,14 +102,14 @@ def web_skill(src: str) -> str:
     if not m:
         raise BuildError("원본 스킬에 머리말이 없습니다")
     head = dict(ln.split(": ", 1) for ln in m.group(1).split("\n"))
-    desc = head["description"].strip() + " " + head["when_to_use"].strip()
+    desc = head["description"].strip() + " " + head["when_to_use"].strip() + WRITE_WHEN
     if len(desc) > 1024:
         raise BuildError("설명이 1,024자를 넘습니다")
     body = src[m.end():]
     for mark in MARKS:
         if body.count(mark) != 1:
             raise BuildError(f"원본 스킬에서 바꿀 자리가 {body.count(mark)}번 나옵니다: {mark[:50]}")
-    body = _between(body, MARKS[0], MARKS[1], "검토 대상: 대화에 붙여 넣은 원고. 원고가 없으면 붙여 넣어 달라고 한다.\n\n")
+    body = _between(body, MARKS[0], MARKS[1], "검토 대상: 대화에 붙여 넣은 원고. 보도자료나 취재 메모를 주며 기사를 써 달라고 하면 15단계부터 한다. 아무 글도 없으면 붙여 넣어 달라고 한다.\n\n")
     body = _between(body, MARKS[2], MARKS[3], TOOL_SECTION)
     body = _once(body, MARKS[4], "(14단계)")
     body = body.rstrip("\n") + """
@@ -115,12 +117,24 @@ def web_skill(src: str) -> str:
 ## 14. 항목을 자세히 설명해 달라고 할 때
 
 표의 순서나 문제 표현으로 어느 항목인지 정하고 `explain_finding`을 `report_id`와 `finding_id`로 실행한다. 돌려받은 설명에서 이유, 근거 판례(사건번호와 출처), 반대 근거, 확인할 것을 쉬운 말로 짧게 보여 준다. 사건번호와 인용문은 바꾸지 않고 새 근거를 덧붙이지 않는다. 보관 시간(30분)이 지났다는 오류면 같은 원고로 1단계부터 다시 검토할지 묻는다.
+
+## 15. 기사를 새로 써 달라고 할 때
+
+보도자료, 취재 메모, 녹취록을 주며 기사를 써 달라고 하면 [writing.md](writing.md)를 읽고 그 순서대로 한다: 재료 확인 → 쓰기 전 점검(`search_cases` 포함) → 작성. **기사 문장을 쓰기 전에 점검을 끝낸다.** 다 쓰면 묻지 않고 그 글을 원고로 삼아 1~13단계로 검토한다. 점검하는 동안에는 "쓰기 전에 조심할 대목을 확인하고 있습니다"처럼 알린다.
+
+- 결과는 12단계의 순서대로 쓰고, 마지막 줄 앞에 writing.md의 "기자 확인 필요" 목록을 더한다. 지적할 표현이나 적용된 수정이 없어도 기사 전문은 보여 준다.
+- 주제나 제목만 받았으면 기사를 쓰지 않고 writing.md의 "가. 재료 확인"대로 답한다.
+- 완성된 기사를 주며 다듬어 달라고 하면 1단계부터 검토만 하고, 문체는 고치지 않았다고 한 줄 적는다.
 """
     out = f"---\nname: {SKILL}\ndescription: {json.dumps(desc, ensure_ascii=False)}\n---\n{body}"
-    left = [w for w in LEFTOVERS if w in out]
+    return _web_only(out)
+
+
+def _web_only(text: str) -> str:
+    left = [w for w in LEFTOVERS if w in text]
     if left:
         raise BuildError(f"홈페이지에서 쓸 수 없는 표현이 남았습니다: {left}")
-    return out
+    return text
 
 
 HOME = "https://github.com/JINKOO1991/press-check"
@@ -134,7 +148,7 @@ INTERFACE = {"displayName": "press-check (기사 분쟁 검토)", "shortDescript
                                 "and returns the edited article. It searches bundled Korean court decisions and does not connect to the internet. For journalists and editors. Not legal advice.\n\n"
                                 "기사를 붙여 넣으면 분쟁이 될 만한 표현과 이유, 고칠 문장을 표로 보여 주고 고친 기사를 만듭니다. 법률 자문이 아닙니다.",
              "developerName": "press-check contributors", "category": "Productivity", "capabilities": ["Review news drafts", "Suggest minimal edits"],
-             "defaultPrompt": ["이 기사 내보내기 전에 검토해 줘."], "websiteURL": HOME, "supportURL": f"{HOME}/issues",
+             "defaultPrompt": ["이 기사 내보내기 전에 검토해 줘.", "이 취재 메모로 기사 써 줘."], "websiteURL": HOME, "supportURL": f"{HOME}/issues",
              "logo": "./assets/icon.png", "composerIcon": "./assets/icon.png"}
 
 README = f"""# 기사 분쟁 검토 (press-check)
@@ -152,6 +166,8 @@ README = f"""# 기사 분쟁 검토 (press-check)
 - "첫 번째 항목 자세히 설명해 줘."
 
 문제 표현, 이유, 고칠 문장을 담은 표와 고친 기사가 나옵니다.
+
+보도자료나 취재 메모를 붙여 넣고 "기사로 써 줘"라고 해도 됩니다. 분쟁이 될 만한 대목과 비슷한 판례를 먼저 확인하고 쓴 뒤 검토합니다. 자료에 없는 사실이나 반론은 만들지 않습니다.
 
 ## 추가하는 법
 
@@ -184,7 +200,7 @@ SKILL_README = f"""# 기사 분쟁 검토 (press-check)
 
 기사를 내보내기 전에 분쟁이 될 만한 표현을 찾고 고칠 문장을 제안하는 스킬입니다. 스킬 파일(SKILL.md)을 받는 AI에 이 ZIP을 풀지 않고 그대로 올립니다. 스킬 안의 Python 파일을 실행할 수 있는 AI에서만 작동합니다.
 
-새 채팅에 기사를 붙여 넣고 "이 기사 내보내기 전에 검토해 줘."라고 말하세요. 처음 한 번은 판례 색인을 만드느라 조금 더 걸립니다.
+새 채팅에 기사를 붙여 넣고 "이 기사 내보내기 전에 검토해 줘."라고 말하세요. 보도자료나 취재 메모를 붙여 넣고 "기사로 써 줘"라고 해도 됩니다. 처음 한 번은 판례 색인을 만드느라 조금 더 걸립니다.
 
 - **법률 자문이 아닙니다.** 마지막 판단은 기자와 편집 책임자가 합니다.
 - 인터넷에 접속하지 않고 다른 프로그램을 설치하지 않습니다. 원고는 실행 공간의 임시 폴더에 두고 30분이 지난 것은 다음 실행 때 지웁니다.
@@ -337,6 +353,7 @@ def build(bundle: Path, out: Path, repo: Path | None = None, skill_zip: Path | N
         "assets/icon.png": (Path(__file__).parent / "icon.png").read_bytes(),
         "LICENSE": (PLUGIN / "LICENSE").read_bytes(),
         f"{base}/SKILL.md": web_skill((PLUGIN / "skills/review/SKILL.md").read_text(encoding="utf-8")).encode(),
+        f"{base}/writing.md": _web_only((PLUGIN / "skills/draft/writing.md").read_text(encoding="utf-8")).encode(),
         f"{base}/reference.md": _once((PLUGIN / "skills/review/reference.md").read_text(encoding="utf-8"), "플러그인의 `engine/", "`scripts/engine/").encode(),
         f"{base}/scripts/press_check.py": (Path(__file__).parent / "press_check.py").read_bytes(),
     }

@@ -239,6 +239,8 @@ def test_package_holds_only_the_skill(package):
     assert {n.split("/")[0] for n in names} == {".claude-plugin", ".codex-plugin", "LICENSE", "README.md", "assets", "skills"}
     assert not re.search("[A-Za-z]", claude["displayName"])                   # 클로드 목록은 두 문자를 섞은 이름을 막는다
     assert not [n for n in names if "ingestion" in n or "deepseek" in n or n.endswith((".mcp.json", ".pyc"))]
+    guide = (package / "skills/press-check/writing.md").read_text(encoding="utf-8")
+    assert "쓰기 전 점검" in guide and not [w for w in web.LEFTOVERS if w in guide]
 
 
 def test_repo_folder_holds_the_same_plugin_as_the_file(package):
@@ -262,6 +264,7 @@ def test_skill_text_keeps_review_steps_and_drops_mcp_names():
     assert not [w for w in web.LEFTOVERS if w in out]
     heads = [ln for ln in src.split("\n") if re.match(r"## \d+\. ", ln)]
     assert heads and all(h in out for h in heads)
+    assert "## 15. " in out and "(writing.md)" in out and "기사로 써 줘" in out.split("---", 2)[1]      # 새 기사 쓰기(UDEC-48)
     marker = "## 도구나 판례 자료가 없을 때"
     table = "필드 계약, 위험 경로 판단표"
     for broken in (src.replace(marker, ""), src + "\n" + marker, src.replace("로도 볼 수 있다", ""), src.replace(table, marker + "\n" + table)):

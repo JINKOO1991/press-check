@@ -41,6 +41,15 @@ def test_draft_allowed_tools_has_no_write_or_edit():
         assert t.split("(")[0] not in ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
 
+def test_risk_check_comes_before_writing():
+    """쓰기 전 점검(판례 검색 포함)이 작성 규칙과 원고 등록보다 앞에 있어야 한다."""
+    _, body = _parts()
+    guide = (SKILL.parent / "writing.md").read_text(encoding="utf-8")
+    step = body[body.index("## 2. "):body.index("## 3. ")]
+    assert "(writing.md)" in step and step.index("search_cases") < step.index("prepare_article")
+    assert guide.index("## 나. 쓰기 전 점검") < guide.index("search_cases") < guide.index("## 다. 작성 규칙")
+
+
 def test_draft_body_has_fixed_headers():
     _, body = _parts()
     assert "`[press-check 검토 완료] report_id=<id> 적용 <n>건 미해결 <m>건 흐름경고 <k>건`" in body
