@@ -56,7 +56,9 @@ def test_writing_guide_puts_source_protection_first():
     _, body = _parts()
     guide = (SKILL.parent / "writing.md").read_text(encoding="utf-8")
     assert guide.index("**익명 요청이 먼저다.**") < guide.index("이름과 직함을 쓴다") < guide.index("실명을 유지한다")
-    assert "기사에 쓸 사실이 하나도 남지 않으면" in guide
+    first = next(ln for ln in guide.split("\n") if ln.startswith("**익명 요청이 먼저다.**"))
+    assert "익명이나 비공개를 조건으로 말한 취재원은" in first and '기사, "기자 확인 필요" 목록, 검색 질의 어디에도 쓰지 않는다' in first
+    assert "받은 재료를 모두 합해도 기사에 쓸 사실이 하나도 남지 않으면" in guide
     assert "주제만 받았거나 불명이면 최종 응답 첫 줄은 7단계의 미완료 머리말이다" in body and "| 기사 재료 없음 |" in body
 
 
