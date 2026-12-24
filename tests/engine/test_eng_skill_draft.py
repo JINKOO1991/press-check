@@ -48,6 +48,16 @@ def test_risk_check_comes_before_writing():
     step = body[body.index("## 2. "):body.index("## 3. ")]
     assert "(writing.md)" in step and step.index("search_cases") < step.index("prepare_article")
     assert guide.index("## 나. 쓰기 전 점검") < guide.index("search_cases") < guide.index("## 다. 작성 규칙")
+    assert 'stance: "support"' in guide and 'stance: "counter"' in guide
+
+
+def test_writing_guide_puts_source_protection_first():
+    """익명 요청은 실명 규칙보다 앞에 있고, 쓸 사실이 없으면 기사를 쓰지 않는다."""
+    _, body = _parts()
+    guide = (SKILL.parent / "writing.md").read_text(encoding="utf-8")
+    assert guide.index("**익명 요청이 먼저다.**") < guide.index("이름과 직함을 쓴다") < guide.index("실명을 유지한다")
+    assert "기사에 쓸 사실이 하나도 남지 않으면" in guide
+    assert "주제만 받았거나 불명이면 최종 응답 첫 줄은 7단계의 미완료 머리말이다" in body and "| 기사 재료 없음 |" in body
 
 
 def test_draft_body_has_fixed_headers():
