@@ -250,6 +250,11 @@ def test_repo_folder_holds_the_same_plugin_as_the_file(package):
         web.write_repo(tree(package), repo)
 
 
+def test_plugin_and_engine_carry_the_same_version():
+    from press_review import __version__
+    assert json.loads((REPO / "plugins/press-check/.claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"] == __version__
+
+
 def test_skill_text_keeps_review_steps_and_drops_mcp_names():
     src = (REPO / "plugins/press-check/skills/review/SKILL.md").read_text(encoding="utf-8")
     out = web.web_skill(src)

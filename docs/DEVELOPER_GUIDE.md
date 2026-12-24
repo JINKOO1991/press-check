@@ -43,6 +43,7 @@ PYTHONPATH=plugins/press-check/engine:devtools/engine python3 -m press_review.bu
 - 출력: `corpus-<snapshot>.sqlite`, `corpus-<snapshot>.sqlite.sha256`, `bundle-info.json`(파일 이름, sha256, 크기, 건수, 자료군별 통계). 새 파일에 행을 복사해 제외한 본문이 빈 페이지에 남지 않습니다. 원본 색인 이름과 제외 건수 같은 내부 집계는 공개 파일에 넣지 않고 화면 출력에만 보여 줍니다.
 - `cases_by_authority_type`은 색인에 사건 키가 없어 담은 passage의 서로 다른 사건번호 수로 셉니다(사건번호 없는 사건이 빠지는 하한). 이 방식은 `bundle-info.json`의 `cases_count_method`와 색인 meta의 `bundle_cases_method`에 적힙니다.
 - 번들은 Git 이력 밖의 교체 가능한 릴리스 자산으로 올립니다(UDEC-26). 삭제 요청은 7일 이내에 조치합니다(UDEC-27). 새 번들을 낼 때는 새 태그의 릴리스에 세 파일을 올리고 `plugins/press-check/engine/press_review/config.py`의 `BUNDLE_RELEASE_BASE_URL`(태그를 고정한 주소)과 `BUNDLE_PIN_SHA256`·`BUNDLE_PIN_SIZE`·`BUNDLE_PIN_FILENAME`을 함께 바꿉니다. 자산을 먼저 올리고 내려받기를 확인한 뒤 코드를 푸시합니다.
+- `plugins/press-check`의 동작을 바꿔 올릴 때는 `plugin.json`의 `version`과 `press_review/__init__.py`의 `__version__`을 함께 올립니다. Claude Code는 번호가 같으면 이미 설치한 사람에게 새 파일을 주지 않습니다. 0.1.0은 2026-10-17부터 12-24까지 번호가 그대로여서, 그사이 설치한 사람은 0.2.0으로 업데이트해야 뒤에 바뀐 내용을 받습니다.
 - 번들에 언론중재위원회 자료는 넣지 않습니다(UDEC-36). 인터넷선거보도심의위원회 심의결과는 회신이 밝힌 조건으로 넣습니다(UDEC-38). 제3자의 글을 300자 이상 옮긴 판결은 뺍니다(UDEC-40).
 - 설치자가 쓰는 명령은 `python3 -m press_review install-bundle`입니다. 판본 정보를 읽고 색인 파일을 받아 sha256과 크기를 확인한 뒤에만 `CURRENT`를 바꾸며, 받기 실패와 해시 불일치에서는 기존 색인을 건드리지 않습니다.
 
