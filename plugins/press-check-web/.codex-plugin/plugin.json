@@ -1,0 +1,39 @@
+{
+  "name": "press-check-web",
+  "version": "0.3.5",
+  "description": "클로드와 챗GPT 채팅에서 씁니다. 한국어 기사를 내보내기 전에 분쟁이 될 만한 표현을 찾고 고칠 문장을 제안합니다. 법률 자문이 아닙니다. Reviews Korean news drafts before publication and suggests minimal edits. Not legal advice.",
+  "author": {
+    "name": "press-check contributors"
+  },
+  "homepage": "https://github.com/JINKOO1991/press-check",
+  "repository": "https://github.com/JINKOO1991/press-check",
+  "license": "MIT",
+  "keywords": [
+    "journalism",
+    "korean",
+    "press-arbitration",
+    "defamation",
+    "editing",
+    "newsroom"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "기사 분쟁 검토 (press-check)",
+    "shortDescription": "기사를 내보내기 전 분쟁 소지 검토",
+    "longDescription": "기사를 붙여 넣으면 분쟁이 될 만한 표현과 이유, 고칠 문장을 표로 보여 주고 고친 기사를 만듭니다. 법률 자문이 아닙니다.\n\nPaste a Korean news draft to see expressions that may lead to a press dispute, why, and a minimal edit for each. Not legal advice.",
+    "developerName": "press-check contributors",
+    "category": "Productivity",
+    "capabilities": [
+      "기사 검토",
+      "고칠 문장 제안"
+    ],
+    "defaultPrompt": [
+      "이 기사 내보내기 전에 검토해 줘.",
+      "이 취재 메모로 기사 써 줘."
+    ],
+    "websiteURL": "https://github.com/JINKOO1991/press-check",
+    "supportURL": "https://github.com/JINKOO1991/press-check/issues",
+    "logo": "./assets/icon.png",
+    "composerIcon": "./assets/icon.png"
+  }
+}

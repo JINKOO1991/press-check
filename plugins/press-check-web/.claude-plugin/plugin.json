@@ -1,0 +1,20 @@
+{
+  "name": "press-check-web",
+  "version": "0.3.5",
+  "description": "클로드와 챗GPT 채팅에서 씁니다. 한국어 기사를 내보내기 전에 분쟁이 될 만한 표현을 찾고 고칠 문장을 제안합니다. 법률 자문이 아닙니다. Reviews Korean news drafts before publication and suggests minimal edits. Not legal advice.",
+  "author": {
+    "name": "press-check contributors"
+  },
+  "homepage": "https://github.com/JINKOO1991/press-check",
+  "repository": "https://github.com/JINKOO1991/press-check",
+  "license": "MIT",
+  "keywords": [
+    "journalism",
+    "korean",
+    "press-arbitration",
+    "defamation",
+    "editing",
+    "newsroom"
+  ],
+  "displayName": "기사 분쟁 검토 (채팅용)"
+}

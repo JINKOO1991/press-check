@@ -1,0 +1,21 @@
+{
+  "name": "press-check",
+  "owner": {
+    "name": "press-check contributors"
+  },
+  "description": "한국어 기사를 내보내기 전에 분쟁이 될 만한 표현을 찾고 고칠 문장을 제안합니다. 법률 자문이 아닙니다. Pre-publication review of Korean news articles for press-dispute risk. Not legal advice.",
+  "plugins": [
+    {
+      "name": "press-check-web",
+      "displayName": "기사 분쟁 검토 (채팅용)",
+      "source": "./plugins/press-check-web",
+      "description": "클로드와 챗GPT 채팅에서 씁니다. 한국어 기사를 내보내기 전에 분쟁이 될 만한 표현을 찾고 고칠 문장을 제안합니다. 법률 자문이 아닙니다. Reviews Korean news drafts before publication and suggests minimal edits. Not legal advice."
+    },
+    {
+      "name": "press-check",
+      "displayName": "기사 분쟁 검토 (클로드 코드용)",
+      "source": "./plugins/press-check",
+      "description": "Claude Code용입니다. 클로드 채팅에서는 채팅용을 고르세요. Reviews Korean news drafts before publication, flags expressions that may lead to press disputes, and suggests minimal edits with checked evidence. Editorial aid, not legal advice."
+    }
+  ]
+}

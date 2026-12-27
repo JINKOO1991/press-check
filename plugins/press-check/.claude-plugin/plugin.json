@@ -1,0 +1,20 @@
+{
+  "name": "press-check",
+  "displayName": "기사 분쟁 검토 (클로드 코드용)",
+  "version": "0.3.5",
+  "description": "Claude Code용입니다. 클로드 채팅에서는 채팅용을 고르세요. Reviews Korean news drafts before publication, flags expressions that may lead to press disputes, and suggests minimal edits with checked evidence. Editorial aid, not legal advice.",
+  "author": {
+    "name": "press-check contributors"
+  },
+  "homepage": "https://github.com/JINKOO1991/press-check",
+  "repository": "https://github.com/JINKOO1991/press-check",
+  "license": "MIT",
+  "keywords": [
+    "journalism",
+    "korean",
+    "press-arbitration",
+    "defamation",
+    "editing",
+    "newsroom"
+  ]
+}
