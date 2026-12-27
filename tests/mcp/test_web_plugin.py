@@ -1,4 +1,4 @@
-"""클로드·챗GPT 홈페이지용 묶음과 다른 AI용 스킬 zip(devtools/web_plugin): MCP 서버 없이 스킬 폴더만으로 같은 도구가 이어서 실행된다."""
+"""클로드·챗GPT 홈페이지용 묶음과 제미나이용 스킬 zip(devtools/web_plugin): MCP 서버 없이 스킬 폴더만으로 같은 도구가 이어서 실행된다."""
 import datetime as dt
 import hashlib
 import importlib.util
@@ -383,7 +383,7 @@ def test_skill_text_keeps_review_steps_and_drops_mcp_names():
 
 @pytest.fixture()
 def skill(package):
-    """같은 색인으로 만든 다른 AI용 스킬 zip 을 푼 폴더. run·submit 을 그대로 쓰도록 플러그인과 같은 자리에 푼다."""
+    """같은 색인으로 만든 제미나이용 스킬 zip 을 푼 폴더. run·submit 을 그대로 쓰도록 플러그인과 같은 자리에 푼다."""
     base = package.parent
     index, = (base / "data/index").glob("*.sqlite")
     web.build(index, base / "again.zip", skill_zip=base / "skill.zip")
@@ -407,18 +407,102 @@ def test_skill_zip_finds_the_same_cases_as_the_plugin(package, skill):
     assert code == 0 and sl.J2 in out and (code, out) == run(package, "search_cases", queries)
 
 
-def test_skill_zip_does_not_answer_with_cases_of_another_edition(skill):
-    data = skill / "skills/press-check/scripts/data"
-    listing = json.loads((data / "cases.json").read_text(encoding="utf-8"))
+def test_skill_zip_keeps_to_the_size_limit_and_counts_only_what_it_holds(package, monkeypatch):
+    """제미나이는 글이 많은 스킬을 이유 없이 거절한다. 한도에 맞춰 뺐으면 자료 안내의 건수도 담은 것만 센다."""
+    base = package.parent
+    index, = (base / "data/index").glob("*.sqlite")
+    whole = web.build(index, base / "again.zip", skill_zip=base / "whole.zip")["skill_zip"]
+    monkeypatch.setattr(web, "SKILL_MAX_BYTES", whole["text_bytes"] + web.LISTING_BYTES - 5000)
+    made = web.build(index, base / "again.zip", skill_zip=base / "skill.zip")["skill_zip"]
+    with zipfile.ZipFile(base / "skill.zip") as z:
+        z.extractall(base / "skill/skills/press-check")
+        assert sum(i.file_size for i in z.infolist()) == made["text_bytes"] <= web.SKILL_MAX_BYTES
+    code, out = run(base / "skill", "corpus_status")
+    status, full = json.loads(out), json.loads(run(package, "corpus_status")[1])
+    held = status["by_authority_type"]
+    assert code == 0 and held == made["passages"] and 0 < sum(held.values()) < sum(whole["passages"].values())
+    assert status["snapshot_id"] != full["snapshot_id"]     # 담은 판례가 다른 판의 보고서를 받아들이지 않게 판본 번호도 다르다
+    exact = web._meta
+    monkeypatch.setattr(web, "_meta", lambda meta, *rows: {**exact(meta, *rows), "snapshot_id": meta["snapshot_id"]})      # 덜어냈는데 전체판의 번호가 남은 경우
+    with pytest.raises(web.BuildError, match="원래 색인과 다릅니다"):
+        web.build(index, base / "again.zip", skill_zip=base / "wrong.zip")
+
+
+def test_skill_zip_does_not_answer_with_a_changed_list(package, skill):
+    """목록의 열 차례나 공통값만 바뀌어도 날짜와 검수 상태가 틀린 판례가 된다. 목록이 없을 때 같은 작업 폴더에 남은 채팅용 색인으로 답하지도 않는다."""
+    assert run(package, "corpus_status")[0] == run(skill, "corpus_status")[0] == 0        # 두 묶음의 색인이 모두 남아 있다
+    path = skill / "skills/press-check/scripts/data/cases.txt"
+    listing = json.loads(path.read_text(encoding="utf-8"))
+    names = {"decision_date": "reference_date", "reference_date": "decision_date"}
+    for changed in ({"columns": [names.get(c, c) for c in listing["columns"]]}, {"same": {**listing["same"], "institution": "x"}}, {"index_sha256": "0" * 64}, None):
+        path.unlink() if changed is None else path.write_text(json.dumps({**listing, **changed}), encoding="utf-8")
+        code, out = run(skill, "corpus_status")
+        assert code == 2 and "손상" in out
+
+
+def test_skill_zip_makes_a_new_index_for_another_edition(skill):
     assert run(skill, "corpus_status")[0] == 0              # 이전 판의 색인이 남아 있다
-    (data / "cases.json").write_text(json.dumps({**listing, "index_sha256": "0" * 64}), encoding="utf-8")
-    code, out = run(skill, "corpus_status")
-    assert code == 2 and "손상" in out
-    first = json.loads((data / "cases-01.json").read_text(encoding="utf-8"))
-    raw = json.dumps(first[1:], ensure_ascii=False).encode()      # 같은 고정값이어도 글 파일이 바뀐 판은 색인을 새로 만든다
-    (data / "cases-01.json").write_bytes(raw)
-    (data / "cases.json").write_text(json.dumps({**listing, "files": {**listing["files"], "cases-01.json": hashlib.sha256(raw).hexdigest()}}), encoding="utf-8")
+    root = skill / "skills/press-check/scripts"
+    listing_file, cases, program = root / "data/cases.txt", root / "data/cases-01.txt", root / "press_check.py"
+    before, raw = listing_file.read_bytes(), json.dumps(json.loads(cases.read_text(encoding="utf-8"))[1:], ensure_ascii=False).encode()
+    listing = json.loads(before)
+    after = json.dumps({**listing, "files": {**listing["files"], "cases-01.txt": hashlib.sha256(raw).hexdigest()}}).encode()
+    cases.write_bytes(raw)
+    listing_file.write_bytes(after)
+    program.write_text(web._once(program.read_text(encoding="utf-8"), hashlib.sha256(before).hexdigest(), hashlib.sha256(after).hexdigest()), encoding="utf-8")
     assert run(skill, "corpus_status")[0] == 0 and len(list((skill.parent / "work").glob("data/*-text/*.sqlite"))) == 2
+
+
+def test_skill_zip_documents_point_to_files_it_holds(skill):
+    root = skill / "skills/press-check"
+    named = {n for doc in root.glob("*.md") for n in re.findall(r"(?:scripts/[\w./-]+|\b[\w.-]+)\.(?:md|txt|py|json)\b", doc.read_text(encoding="utf-8")) if n.startswith("scripts/") or n.endswith(".md")}
+    assert "scripts/engine/press_review/schemas/review.schema.txt" in named
+    assert not [n for n in named if not (root / n).is_file()]
+
+
+def _row(rid, kind="judgment", number=None, day=None):
+    return {"rid": rid, "passage_id": f"p{rid}", "source_id": f"s{rid}", "authority_type": kind, "case_number": number, "decision_date": day, "reference_date": day, "institution": "",
+            "chunk_kind": "k", "source_family": "f", "verification_status": "v", "text": "보도", "tags": ""}
+
+
+def test_election_results_stay_within_their_share(package, monkeypatch):
+    """심의결과의 사건번호는 1, 10 같은 숫자라 스킬 문서의 숫자와 우연히 맞는다. 그 길로 판결의 몫을 쓰지 않는다."""
+    monkeypatch.setattr(web, "ALSO", ())
+    index, = (package.parent / "data/index").glob("*.sqlite")
+    rows = [_row(i, "iendc_review", str(i), "2020-01-01") for i in range(1, 21)] + [_row(i, "judgment", f"2020다{i}", "2020-01-01") for i in range(21, 41)]
+    chosen = web.choose_rows(rows, index, " ".join(map(str, range(1, 21))), 2000, lambda p: 100)
+    assert len(chosen) == 20 and sum(p["authority_type"] == "iendc_review" for p in chosen) == 2000 * web.ELECTION_SHARE // 100
+    assert web.choose_rows(rows, index, "", 4000, lambda p: 100) == rows        # 모두 들어가면 몫을 나누지 않는다
+
+
+def test_counts_of_chosen_cases_leave_out_missing_numbers_and_dates():
+    total = [_row(1, number="2020다1", day="2020-01-01"), _row(2, "iendc_review"), _row(3, "iendc_review")]
+    meta = {"snapshot_id": "idx-0", "bundle_cases_method": "x", "stats_json": json.dumps({"cases_by_authority_type": {"judgment": 1}, "sources": {"f": {}}})}
+    made = web._meta(meta, total[1:], total)
+    assert (made["earliest_decision_date"], made["latest_decision_date"], json.loads(made["stats_json"])["cases_by_authority_type"]) == ("", "", {})
+    with pytest.raises(web.BuildError, match="사건 수"):
+        web._meta({**meta, "stats_json": json.dumps({"cases_by_authority_type": {"judgment": 1, "iendc_review": 1}, "sources": {}})}, total[1:], total)
+
+
+def test_skill_zip_text_files_keep_to_the_file_size(package, monkeypatch):
+    index, = (package.parent / "data/index").glob("*.sqlite")
+    db = web.sqlite3.connect(index)
+    whole = web.text_data(db, index)["cases-01.txt"]
+    for limit, files in ((len(whole), 1), (len(whole) - 1, 2)):
+        monkeypatch.setattr(web, "SKILL_FILE_BYTES", limit)
+        assert len(web.text_data(db, index)) == files + 1
+    monkeypatch.setattr(web, "SKILL_FILE_BYTES", 100)
+    with pytest.raises(web.BuildError, match="크기 기준"):
+        web.text_data(db, index)
+    monkeypatch.setattr(web, "ALSO", ())
+    with pytest.raises(web.BuildError, match="담을 판례가 없습니다"):
+        web.text_data(db, index, room=web.LISTING_BYTES + 10)
+    one = [{**web.all_rows(db)[0], "text": "보도 " * 5000}]        # 한 건뿐이면 본문까지 목록에 적힌다
+    monkeypatch.setattr(web, "all_rows", lambda db: one)
+    monkeypatch.setattr(web, "SKILL_FILE_BYTES", 30_000)
+    with pytest.raises(web.BuildError, match="크기 기준"):
+        web.text_data(db, index)
+    db.close()
 
 
 def test_skill_zip_checks_its_text_files_and_its_kept_index(skill):
@@ -428,8 +512,8 @@ def test_skill_zip_checks_its_text_files_and_its_kept_index(skill):
     kept.write_bytes(good[:-1])
     assert run(skill, "corpus_status")[0] == 0 and kept.read_bytes() == good
     kept.unlink()
-    cases = skill / "skills/press-check/scripts/data/cases-01.json"
-    cases.write_bytes(cases.read_bytes().replace(b'"text": "', b'"text": "x', 1))
+    cases = skill / "skills/press-check/scripts/data/cases-01.txt"
+    cases.write_bytes(cases.read_bytes().replace(b'","', b'x","', 1))
     code, out = run(skill, "corpus_status")
     assert code == 2 and "손상" in out and not kept.exists()
 
@@ -439,9 +523,9 @@ def test_skill_zip_is_not_made_when_the_text_differs_from_the_index(package, mon
     index, = (base / "data/index").glob("*.sqlite")
     whole = web.text_data
 
-    def one_case_number_missing(db):
+    def one_case_number_missing(db, *rest):
         db.execute("DELETE FROM case_numbers WHERE norm=(SELECT min(norm) FROM case_numbers)")
-        files = whole(db)
+        files = whole(db, *rest)
         db.rollback()
         return files
     monkeypatch.setattr(web, "text_data", one_case_number_missing)
@@ -461,10 +545,44 @@ def test_skill_zip_refuses_a_binary_file_and_a_file_that_is_already_in_use(packa
         web.build(index, base / "a.zip", base / "new", base / "new/skill.zip")
     assert index.read_bytes() == before and not (base / "a.zip").exists()
     whole = web.text_data
-    monkeypatch.setattr(web, "text_data", lambda db: {**whole(db), "x.json": b"\0\x05"})
+    monkeypatch.setattr(web, "text_data", lambda *a: {**whole(*a), "x.txt": b"\0\x05"})
     with pytest.raises(web.BuildError, match="받지 않는 형식"):
         web.build(index, base / "a.zip", skill_zip=base / "skill.zip")
     assert not (base / "skill.zip").exists()
+
+
+def test_index_comparison_sees_wrong_counts_and_added_aliases(package):
+    """배포용 번들과 같은 방식으로 센 색인 정보에서 숫자 하나만 틀려도 걸러낸다."""
+    index, = (package.parent / "data/index").glob("*.sqlite")
+    db = web.sqlite3.connect(":memory:")
+    web.sqlite3.connect(index).backup(db)
+    db.execute("INSERT INTO meta(key, value) VALUES ('bundle_cases_method', 'x')")
+    alias = {r[1]: "x" if "TEXT" in r[2] else 1 for r in db.execute("PRAGMA table_info(passage_alias)")}
+    stats = json.loads(db.execute("SELECT value FROM meta WHERE key='stats_json'").fetchone()[0])
+    stats["cases_by_authority_type"] = dict(db.execute("SELECT authority_type, count(DISTINCT case_number) FROM passages WHERE case_number <> '' GROUP BY 1"))
+    for s in stats["sources"].values():
+        s["documents"] = s["documents_with_passages"]
+    family, kind = db.execute("SELECT source_family, authority_type FROM passages WHERE case_number <> ''").fetchone()
+
+    def same(change=None, stats=stats):
+        again = web.sqlite3.connect(":memory:")
+        db.commit()
+        db.backup(again)
+        again.execute("UPDATE meta SET value=? WHERE key='stats_json'", (json.dumps(stats),))
+        assert not change or again.execute(change).rowcount == 1
+        return web._same_rows(db, again)
+    assert same()
+    for key in ("latest_decision_date", "snapshot_id", "built_at"):
+        assert not same(f"UPDATE meta SET value='2999-01-01' WHERE key='{key}'"), key
+    assert not same(f"INSERT INTO passage_alias({','.join(alias)}) VALUES ({','.join(map(repr, alias.values()))})")
+    for path in (("date_unknown_passages",), ("by_authority_type", kind), ("cases_by_authority_type", kind), *(("sources", family, k) for k in ("documents", "documents_with_passages", "passages"))):
+        wrong = json.loads(json.dumps(stats))
+        inner = wrong
+        for key in path[:-1]:
+            inner = inner[key]
+        inner[path[-1]] += 1
+        assert not same(stats=wrong), path
+    db.close()
 
 
 def test_index_comparison_sees_how_the_search_words_are_cut():
@@ -473,9 +591,9 @@ def test_index_comparison_sees_how_the_search_words_are_cut():
         db = web.sqlite3.connect(":memory:")
         db.executescript(corpus_sqlite._INDEX_SCHEMA + (corpus_sqlite._FTS_SCHEMA.replace("trigram", cut) if cut else ""))
         seen.append(db)
-    assert web._tables(seen[0]) != web._tables(seen[1])
+    assert web._definitions(seen[0]) != web._definitions(seen[1])
     with pytest.raises(web.BuildError, match="세 글자 검색"):
-        web.text_data(seen[2])
+        web.all_rows(seen[2])
 
 
 def test_build_refuses_an_index_other_than_the_pinned_one(tmp_path):

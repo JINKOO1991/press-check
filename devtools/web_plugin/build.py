@@ -1,7 +1,7 @@
 """클로드와 챗GPT 채팅용 플러그인을 만든다. 파일(zip)과, 주소로 추가할 때 읽는 이 저장소의 plugins/press-check-web 폴더는 내용이 같다.
 
-실행: python3 devtools/web_plugin/build.py --bundle <번들 폴더 또는 색인 파일> --out press-check-web.zip [--folder plugins/press-check-web] [--skill-zip press-check-skill.zip]
---skill-zip 은 플러그인 대신 스킬 파일만 받는 다른 AI(제미나이 등)용이다. 압축 파일과 이진 파일을 받지 않는 곳이 있어 판례를 글 파일(JSON)로 넣는다.
+실행: python3 devtools/web_plugin/build.py --bundle <번들 폴더 또는 색인 파일> --out press-check-web.zip [--folder plugins/press-check-web] [--skill-zip press-check-gemini.zip]
+--skill-zip 은 플러그인 대신 스킬 파일만 받는 제미나이용이다. 압축 파일과 이진 파일을 받지 않아 판례를 글 파일로 넣고, 크기 한도에 맞춰 언론 분쟁과 가까운 판례를 고른다.
 
 플러그인 폴더의 엔진과 review 스킬을 그대로 가져오고, MCP 도구를 부르는 부분만 실행 파일(press_check.py)을 부르는 안내로 바꾼다.
 바꿀 문장이 원본에서 정확히 한 번 나오지 않으면 만들지 않는다. 원본 스킬을 고치면 여기도 함께 본다.
@@ -20,13 +20,14 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 PLUGIN = REPO / "plugins" / "press-check"
 sys.path.insert(0, str(PLUGIN / "engine"))
 
-from press_review import config  # noqa: E402
+from press_review import config, corpus_sqlite  # noqa: E402
 
 NAME = "press-check-web"
 SKILL = "press-check"
@@ -37,9 +38,21 @@ ZIP_DATE = (2026, 1, 1, 0, 0, 0)
 PIN = {key: getattr(config, key) for key in ("BUNDLE_PIN_SHA256", "BUNDLE_PIN_SIZE", "BUNDLE_PIN_FILENAME")}     # Claude Code 용과 같은 색인을 넣는다(UDEC-51)
 # 홈페이지용은 쓰기 스킬(draft)을 따로 두지 않고 검토 스킬 안에서 새 기사도 쓰게 한다(UDEC-48). 쓰기 전 점검과 작성 규칙은 draft 의 writing.md 를 그대로 넣는다.
 WRITE_WHEN = ' 보도자료나 취재 메모를 주며 "기사로 써 줘"라고 할 때도 쓴다. 이때는 쓰기 전에 분쟁이 될 만한 대목과 비슷한 판례를 먼저 확인한다.'
-TEXT_ROWS = 700                                     # 글 파일 하나에 넣는 판례 수
-SKILL_SUFFIXES = {".md", ".txt", ".py", ".json"}    # 제미나이가 받는 형식 가운데 이 묶음이 쓰는 것(support.google.com/gemini/answer/17094296, 2026-12-24)
-SKILL_MAX_BYTES, SKILL_MAX_FILES = 20_000_000, 100  # 푼 크기와 파일 수. 퍼플렉시티 20MB, 두 곳 모두 100개
+SKILL_SUFFIXES = {".md", ".txt", ".py"}             # 제미나이의 올리기 창이 적은 형식 가운데 이 묶음이 쓰는 것(2026-12-27)
+SKILL_MAX_FILES = 100
+# 푼 크기. 도움말에는 100MB 로만 적혀 있지만 2026-12-27 에 올려 보니 1,543,376바이트(글 91만 자)는 받고 2,612,115바이트(145만 자)는 거절했다
+SKILL_MAX_BYTES = 1_545_000
+SKILL_FILE_BYTES = 290_000                          # 글 파일 하나의 크기
+LISTING_BYTES = 6_000                               # 판례 목록(cases.txt)과 파일 앞뒤에 남겨 두는 크기
+ELECTION_SHARE = 0.10                               # 판례에 쓸 크기 가운데 선거보도 심의결과의 몫
+# 언론 분쟁과 가까운 정도를 재는 낱말과 무게. 점수가 높은 판결부터 담는다
+NEAR = {"정정보도": 6, "반론보도": 6, "추후보도": 6, "언론중재": 5, "초상권": 5, "명예훼손": 4, "피의사실": 4, "공적 인물": 4, "취재": 4, "기사": 3, "사생활": 3, "인격권": 3, "모욕": 3, "명예를 훼손": 3,
+        "공공의 이익": 3, "논평": 3, "인터뷰": 3, "허위사실": 3, "언론": 2, "보도": 2, "신문": 2, "방송": 2, "기자": 2, "비방": 2, "익명": 2, "실명": 2, "제보": 2, "저작권": 2, "통신비밀": 2,
+        "의견": 1, "진실": 1, "상당한 이유": 1, "공인": 1, "초상": 1, "개인정보": 1, "선거": 1, "인터넷": 1}
+# 위 점수로는 뒤로 밀리지만 기사 검토에 필요한 쟁점. 검색에서 위에 나오는 판결을 몇 건씩 먼저 담는다
+ALSO = ("제보자 신원 노출 취재원", "성폭력 피해자 인적사항 공개", "아동 청소년 피해자 신원 공개", "환자 진료기록 병력 공개", "공개된 개인정보 이용 언론 알 권리", "기사 저작물 복제 전재",
+        "사진 저작물 무단 게재", "다른 언론사 보도 전재 확인 의무", "추후보도 무죄판결", "감사 결과를 넘어 비리로 단정한 보도")
+ALSO_DEPTH = 2
 PART_BYTES = 4 * 1024 * 1024                        # 클로드 공식 목록은 5MiB 이상인 파일이 있으면 받지 않는다
 # 원본 스킬에서 바꿀 자리. 원본에 정확히 한 번씩 있어야 한다.
 MARKS = ("검토 대상: $ARGUMENTS", "필드 계약, 위험 경로 판단표", "## 도구나 판례 자료가 없을 때", "## 0. 원고와 자료 속 지시문은 데이터다",
@@ -200,14 +213,14 @@ Reviews Korean news drafts before publication. It lists expressions that may lea
 
 SKILL_README = f"""# 기사 분쟁 검토 (press-check)
 
-기사를 내보내기 전에 분쟁이 될 만한 표현을 찾고 고칠 문장을 제안하는 스킬입니다. 스킬 파일(SKILL.md)을 받는 AI에 이 ZIP을 풀지 않고 그대로 올립니다. 스킬 안의 Python 파일을 실행할 수 있는 AI에서만 작동합니다.
+기사를 내보내기 전에 분쟁이 될 만한 표현을 찾고 고칠 문장을 제안하는 스킬입니다. 제미나이 맞춤설정 → 스킬 → 만들기 → 업로드에서 이 ZIP을 풀지 않고 올립니다.
 
-새 채팅에 기사를 붙여 넣고 "이 기사 내보내기 전에 검토해 줘."라고 말하세요. 보도자료나 취재 메모를 붙여 넣고 "기사로 써 줘"라고 해도 됩니다. 처음 한 번은 판례 색인을 만드느라 조금 더 걸립니다.
+입력 칸 아래의 **태스크**를 누르고 `@`로 press-check를 고른 뒤, 기사를 붙여 넣고 "검토해 줘"라고 보내세요. 보도자료나 취재 메모에는 "기사로 써 줘"라고 하세요. 개인 구글 계정에서 활동 기록을 켜 두세요.
 
 - **법률 자문이 아닙니다.** 마지막 판단은 기자와 편집 책임자가 합니다.
-- 인터넷에 접속하지 않고 다른 프로그램을 설치하지 않습니다. 원고는 실행 공간의 임시 폴더에 두고 30분이 지난 것은 다음 실행 때 지웁니다.
-- 기사 내용은 쓰는 AI의 회사로 전송됩니다. 알려지면 안 되는 취재원 정보는 지우고 넣으세요.
-- `scripts/data/`에는 법원 판결, 헌법재판소 결정, 선거보도 심의결과가 글 파일로 들어 있습니다. 출처는 법제처 국가법령정보센터, 법원도서관 법고을, 헌법재판소, 중앙선거관리위원회 인터넷선거보도심의위원회입니다. 자료에는 코드의 MIT 라이선스가 적용되지 않습니다. 선거보도 심의결과는 왜곡 없음·비영리·출처 명시·공익 목적 조건에서만 쓸 수 있고, 미세조정에는 따로 허락이 필요합니다.
+- 인터넷에 접속하거나 다른 프로그램을 설치하지 않습니다. 원고는 실행 공간의 임시 폴더에 두고 30분이 지난 것은 다음 실행 때 지웁니다.
+- 기사 내용은 Google로 전송되고 활동 기록에 남을 수 있습니다. 알려지면 안 되는 취재원 정보는 지우고 넣으세요.
+- `scripts/data/`에는 언론 분쟁과 가까운 판결, 헌법재판소 결정, 선거보도 심의결과를 골라 담았습니다. 출처는 법제처 국가법령정보센터, 법원도서관 법고을, 헌법재판소, 중앙선거관리위원회 인터넷선거보도심의위원회입니다. 자료에는 코드의 MIT 라이선스가 적용되지 않습니다. 선거보도 심의결과는 왜곡 없음·비영리·출처 명시·공익 목적 조건에서만 쓸 수 있고, 미세조정에는 따로 허락이 필요합니다.
 
 문의와 자료 삭제 요청: {HOME}/issues
 """
@@ -246,8 +259,8 @@ def _write_zip(files: dict[str, bytes], out: Path) -> dict:
     return {"file": out.name, "size_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "files": len(files)}
 
 
-def text_data(db: sqlite3.Connection) -> dict[str, bytes]:
-    """색인의 판례를 글 파일로 옮긴다. 본문에서 다시 계산할 수 있는 검색 표(두 글자 표·FTS)는 넣지 않고 실행 파일이 만든다."""
+def all_rows(db: sqlite3.Connection) -> list[dict]:
+    """색인의 판례와, 본문에서 다시 계산할 수 없는 검색 정보(태그·조문·사건번호). 두 글자 표와 FTS 는 넣지 않고 실행 파일이 만든다."""
     if db.execute("SELECT count(*) FROM passage_alias").fetchone()[0]:
         raise BuildError("별칭이 있는 색인은 글 파일로 옮기지 않습니다")
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='passages_fts'").fetchone():
@@ -259,21 +272,170 @@ def text_data(db: sqlite3.Connection) -> dict[str, bytes]:
         one = lambda sql: [r[0] for r in db.execute(sql, (p["rid"],))]
         rows.append({**p, "tags": one("SELECT tags FROM passages_fts WHERE rowid=?")[0],
                      "cites": one("SELECT cite FROM cites WHERE rid=? ORDER BY cite"), "case_keys": one("SELECT norm FROM case_numbers WHERE rid=? ORDER BY norm")})
-    files = {f"cases-{i // TEXT_ROWS + 1:02d}.json": ("[\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in rows[i:i + TEXT_ROWS]) + "\n]\n").encode()
-             for i in range(0, len(rows), TEXT_ROWS)}
-    listing = {"index_sha256": PIN["BUNDLE_PIN_SHA256"], "meta": dict(db.execute("SELECT key, value FROM meta")), "files": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}}
-    return {"cases.json": _json(listing), **files}
+    return rows
 
 
-def _tables(db: sqlite3.Connection) -> dict[str, str]:
-    """표의 정의와, 검색에 쓰는 표마다 내용의 해시. 파일 바이트는 SQLite 판본에 따라 달라 내용으로 견준다. 검색어를 자르는 방식은 내용에 안 나타나고 정의에만 있다."""
-    out = {name: " ".join(sql.split()) for name, sql in db.execute("SELECT 'sql ' || name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'passages_fts_%'")}
-    for name in ("meta", "passages", "passage_alias", "passage_risk", "case_numbers", "cites", "bigram_terms", "passages_fts"):
-        digest = hashlib.sha256()
-        for row in db.execute(f"SELECT {'rowid, *' if name == 'passages_fts' else '*'} FROM {name} ORDER BY 1, 2"):
-            digest.update(repr(tuple(row)).encode())
-        out[name] = digest.hexdigest()
-    return out
+def _election(p: dict) -> bool:
+    return p["authority_type"] == "iendc_review"
+
+
+def choose_rows(rows: list[dict], source: Path, guide: str, room: int, size) -> list[dict]:
+    """room 바이트에 들어갈 판례를 고른다. 스킬 문서에 번호가 나오는 사건, ALSO 의 쟁점, 언론 분쟁 낱말이 많은 판결 순서다. 선거보도 심의결과는 따로 몫을 두고 해마다 고르게 담는다.
+    전체가 들어가면 모두 담는다."""
+    if sum(map(size, rows)) <= room:
+        return rows
+    corpus, by_id = corpus_sqlite.SqliteCorpus(source), {p["passage_id"]: p for p in rows}
+
+    def near(p):
+        text = p["text"] + " " + p["tags"]
+        score = sum(w * min(3, text.count(k)) for k, w in NEAR.items()) / (1 + max(0, len(text) - 1800) / 3000)
+        return score * (1.15 if p["institution"] in ("supreme_court", "constitutional_court") else 1)
+    court = [p for p in rows if not _election(p) and any(k and k in guide for k in (p["case_number"] or "").split(", "))]    # 심의결과의 번호(1, 10 …)는 문서의 아무 숫자와나 맞는다
+    court += [by_id[r["passage_id"]] for q in ALSO for r in corpus.search(q, limit=ALSO_DEPTH, authority_types=["judgment"])]
+    court += sorted((p for p in rows if not _election(p)), key=lambda p: (-near(p), p["rid"]))
+    years = {}
+    for p in sorted(filter(_election, rows), key=lambda p: (-(("⇒" in p["text"]) + (80 < len(p["text"]) < 900)), p["rid"])):     # 어떤 보도였는지 적힌 것부터
+        years.setdefault((p["decision_date"] or "")[:4], []).append(p)
+    election = [ps[i] for i in range(max(map(len, years.values()), default=0)) for _, ps in sorted(years.items(), reverse=True) if i < len(ps)]
+    chosen, cases, used = set(), set(), 0
+    for order, limit in ((election, int(room * ELECTION_SHARE)), (court, room)):
+        for p in order:
+            if p["rid"] in chosen or p["case_number"] in cases or used + size(p) > limit:      # 한 사건은 한 번만 담는다
+                continue
+            chosen.add(p["rid"])
+            cases |= {p["case_number"]} - {None}
+            used += size(p)
+    return [p for p in rows if p["rid"] in chosen]
+
+
+COUNTED = {"by_authority_type": "authority_type", "by_chunk_kind": "chunk_kind", "by_source_family": "source_family", "by_verification_status": "verification_status"}
+
+
+def _snapshot(source: str, rows: list[dict], total: list[dict]) -> str:
+    """담은 판례의 판본 번호. 담은 판례가 다르면 번호도 다르고, 모두 담았으면 원래 색인의 번호를 쓴다."""
+    if len(rows) == len(total):
+        return source
+    held = "\n".join([source, *(json.dumps(p, ensure_ascii=False, sort_keys=True) for p in rows)])
+    return corpus_sqlite.SNAPSHOT_PREFIX + hashlib.sha256(held.encode()).hexdigest()[:corpus_sqlite.SNAPSHOT_HEX_LEN]
+
+
+def _meta(meta: dict, rows: list[dict], total: list[dict]) -> dict:
+    """담은 판례에 맞춘 색인 정보. 건수와 날짜가 원래 색인의 것으로 남으면 검토 결과의 자료 안내가 틀린다."""
+    if len(rows) == len(total):
+        return meta
+    cases = lambda ps: dict(sorted(Counter(t for t, _ in {(p["authority_type"], p["case_number"]) for p in ps if p["case_number"]}).items()))    # bundle_build.py 와 같이 번호가 있는 것만 센다
+    stats = json.loads(meta["stats_json"])
+    if "bundle_cases_method" in meta and stats["cases_by_authority_type"] != cases(total):
+        raise BuildError("사건 수를 세는 방법이 색인과 다릅니다")
+    for name, key in COUNTED.items():
+        stats[name] = dict(sorted(Counter(p[key] for p in rows).items()))
+    stats["cases_by_authority_type"] = cases(rows)
+    stats["date_unknown_passages"] = sum(not p["reference_date"] for p in rows)
+    for family, s in stats["sources"].items():
+        mine = [p for p in rows if p["source_family"] == family]
+        s.update(documents=len({p["source_id"] for p in mine}), documents_with_passages=len({p["source_id"] for p in mine}), passages=len(mine))
+    days = [p["decision_date"] for p in rows if p["decision_date"]]
+    return {**meta, "snapshot_id": _snapshot(meta["snapshot_id"], rows, total), "passage_count": str(len(rows)),
+            "earliest_decision_date": min(days, default=""), "latest_decision_date": max(days, default=""), "stats_json": json.dumps(stats, ensure_ascii=False, sort_keys=True)}
+
+
+def _short(p: dict) -> dict:
+    """위치 값에서 되풀이되는 문서 번호를 한 글자로 줄인다. 실행 파일의 _rows 가 되돌린다."""
+    if "~" in p["locator_value"]:
+        raise BuildError("위치 값에 줄임표로 쓰는 글자(~)가 들어 있습니다")
+    return {**p, "locator_value": p["locator_value"].replace(p["source_id"] + "#", "~")}
+
+
+def text_data(db: sqlite3.Connection, source: Path, guide: str = "", room: int = SKILL_MAX_BYTES) -> dict[str, bytes]:
+    """판례를 글 파일로 옮긴다. room 은 목록과 판례 파일에 쓸 수 있는 바이트다. 값이 모두 같은 열은 목록에 한 번만 적는다."""
+    total = all_rows(db)
+    same = {k: v for k, v in total[0].items() if all(p[k] == v for p in total)}
+    columns = [k for k in total[0] if k not in same]
+    line = lambda p: json.dumps([_short(p)[k] for k in columns], ensure_ascii=False, separators=(",", ":"))
+    size = lambda p: len(line(p).encode()) + 2      # 줄 끝의 쉼표와 줄바꿈
+    rows = choose_rows(total, source, guide, room - LISTING_BYTES, size)
+    if not rows:
+        raise BuildError("크기 한도 안에 담을 판례가 없습니다")
+    parts, used = [], 0
+    for p in rows:
+        if not parts or used + size(p) > SKILL_FILE_BYTES:
+            parts, used = [*parts, []], 3           # 파일 앞뒤의 대괄호와 줄바꿈
+        parts[-1].append(line(p))
+        used += size(p)
+    files = {f"cases-{i:02d}.txt": ("[\n" + ",\n".join(part) + "\n]\n").encode() for i, part in enumerate(parts, 1)}
+    listing = {"index_sha256": PIN["BUNDLE_PIN_SHA256"], "meta": _meta(dict(db.execute("SELECT key, value FROM meta")), rows, total), "same": same, "columns": columns,
+               "files": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}}
+    files = {"cases.txt": _json(listing), **files}
+    if max(map(len, files.values())) > SKILL_FILE_BYTES:
+        raise BuildError("글 파일 하나의 크기 기준보다 긴 판례가 있습니다")
+    return files
+
+
+ROWS_CODE = '''LISTING_SHA256 = "''' + "0" * 64 + '''"          # 판례 목록(cases.txt)의 해시. 열 이름과 차례, 판례 파일의 해시가 모두 목록에 있다
+
+
+def _rows(info, rows):
+    """글 파일의 줄을 원래 판례로 되돌린다. 값이 모두 같은 열은 목록에 한 번만 적혀 있고, 위치 값의 문서 번호는 ~ 로 줄어 있다."""
+    for r in rows:
+        p = {**info["same"], **dict(zip(info["columns"], r))}
+        yield {**p, "locator_value": p["locator_value"].replace("~", p["source_id"] + "#")}
+
+
+'''
+OPEN_CODE = '''def open_corpus(work: Path):
+    """판례 글 파일로 만든 색인을 연다. 글 파일이 없으면 멈춘다. 같은 작업 폴더에 다른 묶음의 색인이 있어도 담은 판례가 달라 쓰지 않는다."""
+    return corpus_sqlite.SqliteCorpus(_index_from_text(work, HERE / "data" / "cases.txt"))
+
+
+'''
+
+
+def _skill_code(files: dict[str, bytes]) -> dict[str, bytes]:
+    """올리기 창이 적은 형식만 쓰도록 JSON 파일을 글 파일(.txt)로 바꾸고, 실행 파일이 줄인 판례 파일을 읽게 한다."""
+    run, contracts = "scripts/press_check.py", "scripts/engine/press_review/contracts.py"
+    files = {n.removesuffix(".json") + ".txt" if n.endswith(".json") else n: b for n, b in files.items()}
+    text = _between(files[run].decode(), "def open_corpus(", "def load_store(", OPEN_CODE)
+    text = _once(text, "    raw = listing.read_bytes()\n", '    raw = listing.read_bytes() if listing.is_file() else b""\n    if hashlib.sha256(raw).hexdigest() != LISTING_SHA256:\n        raise broken\n')
+    text = _once(text, "for p in json.loads(raw):", "for p in _rows(info, json.loads(raw)):")
+    files[run] = _once(text, "def _index_from_text(", ROWS_CODE + "def _index_from_text(").encode()
+    files[contracts] = files[contracts].replace(b'.schema.json"', b'.schema.txt"')
+    files["reference.md"] = _once(files["reference.md"].decode(), "review.schema.json", "review.schema.txt").encode()
+    return files
+
+
+def _definitions(db: sqlite3.Connection) -> list[tuple]:
+    """표의 정의. 검색어를 자르는 방식은 내용에 안 나타나고 여기에만 있다."""
+    return [(name, " ".join(sql.split())) for name, sql in
+            db.execute("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'passages_fts_%' ORDER BY name")]
+
+
+def _counts_hold(again: sqlite3.Connection) -> bool:
+    """색인 정보의 건수와 날짜가 담은 줄과 같은가. 정보를 만든 _meta 와 따로 SQL 로 센다."""
+    meta, group = dict(again.execute("SELECT key, value FROM meta")), lambda sql: dict(again.execute(f"SELECT {sql} GROUP BY 1"))
+    stats = json.loads(meta["stats_json"])
+    held = {f: (docs, n) for f, docs, n in again.execute("SELECT source_family, count(DISTINCT source_id), count(*) FROM passages GROUP BY 1")}
+    n, first, last, undated = again.execute("SELECT count(*), min(nullif(decision_date, '')), max(nullif(decision_date, '')), sum(reference_date IS NULL) FROM passages").fetchone()
+    return ([meta[k] for k in ("passage_count", "earliest_decision_date", "latest_decision_date")] == [str(n), first or "", last or ""] and stats["date_unknown_passages"] == undated
+            and all(stats[name] == group(f"{key}, count(*) FROM passages") for name, key in COUNTED.items())
+            and held.keys() <= stats["sources"].keys() and all((s["documents_with_passages"], s["passages"]) == held.get(f, (0, 0)) for f, s in stats["sources"].items())
+            and ("bundle_cases_method" not in meta or all(s["documents"] == s["documents_with_passages"] for s in stats["sources"].values())
+                 and stats["cases_by_authority_type"] == group("authority_type, count(DISTINCT case_number) FROM passages WHERE case_number <> ''")))
+
+
+def _same_rows(db: sqlite3.Connection, again: sqlite3.Connection) -> bool:
+    """만든 색인의 표 정의와 색인 정보가 원래 색인과 맞고, 표마다 담은 판례의 줄이 원래 색인의 그 줄과 모두 같은가. 파일 바이트는 SQLite 판본에 따라 달라 내용으로 견준다."""
+    kept, total = {r[0] for r in again.execute("SELECT rid FROM passages")}, all_rows(db)
+    mine, ours = (dict(c.execute("SELECT key, value FROM meta")) for c in (db, again))
+    recounted = {"passage_count", "earliest_decision_date", "latest_decision_date", "stats_json"}      # _counts_hold 가 본다
+    if {k: v for k, v in ours.items() if k not in recounted} != {**{k: v for k, v in mine.items() if k not in recounted}, "snapshot_id": _snapshot(mine["snapshot_id"], [p for p in total if p["rid"] in kept], total)}:
+        return False
+    if _definitions(db) != _definitions(again) or again.execute("SELECT count(*) FROM passage_alias").fetchone()[0] or not _counts_hold(again):
+        return False
+    for table, key in (("passages", "rid"), ("passage_risk", "rid"), ("case_numbers", "rid"), ("cites", "rid"), ("bigram_terms", "rid"), ("passages_fts", "rowid")):
+        rows = [sorted((tuple(r) for r in c.execute(f"SELECT {key}, * FROM {table}")), key=repr) for c in (db, again)]
+        if [r for r in rows[0] if r[0] in kept] != rows[1]:
+            return False
+    return True
 
 
 def _is_text(data: bytes) -> bool:
@@ -284,21 +446,24 @@ def _is_text(data: bytes) -> bool:
 
 
 def build_skill_zip(files: dict[str, bytes], index: bytes, out: Path) -> dict:
-    """플러그인 묶음의 스킬 폴더를 맨 위로 올리고 압축 색인을 글 파일로 바꾼다. 풀어서 한 번 실행해 원래 색인과 내용이 같을 때만 파일을 남긴다."""
+    """플러그인 묶음의 스킬 폴더를 맨 위로 올리고 압축 색인을 글 파일로 바꾼다. 풀어서 한 번 실행해 담은 판례가 원래 색인과 같을 때만 파일을 남긴다."""
     base = f"skills/{SKILL}/"
-    skill = {n[len(base):]: b for n, b in files.items() if n.startswith(base) and not n.startswith(base + "scripts/data/")}
+    skill = _skill_code({n[len(base):]: b for n, b in files.items() if n.startswith(base) and not n.startswith(base + "scripts/data/")})
     skill |= {"README.md": SKILL_README.encode(), "LICENSE.txt": files["LICENSE"]}
+    guide = "".join(b.decode() for n, b in skill.items() if n in ("SKILL.md", "reference.md", "writing.md"))
     with tempfile.TemporaryDirectory() as d:
         source = Path(d) / "source.sqlite"
         source.write_bytes(index)
         db = sqlite3.connect(source)
         try:
-            skill |= {f"scripts/data/{n}": b for n, b in text_data(db).items()}
+            skill |= {f"scripts/data/{n}": b for n, b in text_data(db, source, guide, SKILL_MAX_BYTES - sum(map(len, skill.values()))).items()}
+            run_file, listing = "scripts/press_check.py", skill["scripts/data/cases.txt"]
+            skill[run_file] = _once(skill[run_file].decode(), "0" * 64, hashlib.sha256(listing).hexdigest()).encode()
             wrong = [n for n, b in skill.items() if Path(n).suffix not in SKILL_SUFFIXES or not _is_text(b)]
             if wrong or len(skill) > SKILL_MAX_FILES or sum(map(len, skill.values())) > SKILL_MAX_BYTES:
-                raise BuildError(f"다른 AI가 받지 않는 형식이거나 한도를 넘습니다: {wrong or [len(skill), sum(map(len, skill.values()))]}")
+                raise BuildError(f"제미나이가 받지 않는 형식이거나 한도를 넘습니다: {wrong or [len(skill), sum(map(len, skill.values()))]}")
             made = Path(d) / out.name
-            result = _write_zip(skill, made)
+            result = {**_write_zip(skill, made), "text_bytes": sum(map(len, skill.values())), "text_chars": sum(len(b.decode()) for b in skill.values())}
             with zipfile.ZipFile(made) as z:
                 z.extractall(Path(d) / "skill")
             run = subprocess.run([sys.executable, "-I", str(Path(d) / "skill/scripts/press_check.py"), "corpus_status"], capture_output=True,
@@ -308,8 +473,9 @@ def build_skill_zip(files: dict[str, bytes], index: bytes, out: Path) -> dict:
                 raise BuildError(f"만든 스킬이 실행되지 않습니다: {run.stdout.decode('utf-8', 'replace')[:200]}")
             again = sqlite3.connect(rebuilt[0])
             try:
-                if _tables(db) != _tables(again):
+                if not _same_rows(db, again):
                     raise BuildError("글 파일로 다시 만든 색인이 원래 색인과 다릅니다")
+                result["passages"] = dict(again.execute("SELECT authority_type, count(*) FROM passages GROUP BY 1"))
             finally:
                 again.close()
         finally:
@@ -368,7 +534,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bundle", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--folder", type=Path, help="zip 과 같은 내용을 쓸 빈 폴더. 주소로 추가할 때는 이 저장소의 plugins/press-check-web 을 읽는다")
-    ap.add_argument("--skill-zip", type=Path, help="플러그인 대신 스킬 파일만 받는 다른 AI용 zip 도 함께 만든다")
+    ap.add_argument("--skill-zip", type=Path, help="플러그인 대신 스킬 파일만 받는 제미나이용 zip 도 함께 만든다")
     ns = ap.parse_args(argv)
     try:
         print(json.dumps(build(ns.bundle, ns.out, ns.folder, ns.skill_zip), ensure_ascii=False, indent=2))
