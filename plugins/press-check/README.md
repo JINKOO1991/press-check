@@ -7,7 +7,7 @@
 ## 요구사항
 
 - **Claude Code** 또는 **Claude Desktop의 로컬 세션**. 이 플러그인의 서버는 사용자 컴퓨터에서 실행됩니다. 클로드·챗GPT 홈페이지에서는 [따로 만든 파일](../../README.md#클로드챗gpt-홈페이지에서-쓰기)을 씁니다.
-- **Python**. 3.12에서 확인했습니다. Python만 있으면 됩니다.
+- **Python**. 3.12에서 확인했고, GitHub Actions CI에서 3.10과 3.12를 모두 시험합니다. Python만 있으면 됩니다.
 - **Windows**에서는 시험하지 않았습니다. `PRESS_REVIEW_PYTHON` 환경변수에 Python 실행 파일(`python.exe`)의 전체 경로를 지정하고 Claude Code를 다시 시작하세요.
 
 ## 설치
