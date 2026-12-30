@@ -63,7 +63,7 @@ Claude Code를 연 상태에서 아래 순서대로 입력합니다. 입력 후 
 
 Windows에서는 Python 실행 파일 경로를 `PRESS_REVIEW_PYTHON` 환경변수에 지정해야 할 수 있습니다. 자세한 방법은 `plugins/press-check/README.md`의 요구사항 절을 참고하세요. 이 안내는 Windows에서 직접 확인하지 않았습니다. [확인 필요: Windows 설치 절차 미검증]
 
-이 도구의 서버는 Python으로 실행되므로 컴퓨터에 Python이 있어야 합니다. 개발진은 Python 3.12에서 확인했고 다른 버전은 시험하지 않았습니다.
+이 도구의 서버는 Python으로 실행되므로 컴퓨터에 Python이 있어야 합니다. 개발진은 Python 3.12에서 확인했고, GitHub Actions CI에서 Python 3.10과 3.12를 모두 시험합니다.
 
 ## 4. 처음 써 보기
 
