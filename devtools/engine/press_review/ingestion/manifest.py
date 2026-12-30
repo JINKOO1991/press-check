@@ -697,7 +697,7 @@ class Manifest:
                     raise ValueError("select() accepts read-only SELECT statements only") from None
                 raise
         finally:
-            self._con.set_authorizer(None)
+            self._con.set_authorizer(lambda *_a: sqlite3.SQLITE_OK)  # None 해제는 Python 3.11부터라 3.10에서는 이후 질의가 모두 거부된다
 
     def table_columns(self, table: str) -> list[str]:
         return _columns(self._con, self._table(table))
